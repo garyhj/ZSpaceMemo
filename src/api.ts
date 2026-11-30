@@ -214,6 +214,10 @@ export const api = {
     invoke<Record<string, unknown>>("nas_docker_logs", { containerId }),
   nasDockerImagesList: () => invoke<Record<string, unknown>>("nas_docker_images_list"),
   nasDockerComposeList: () => invoke<Record<string, unknown>>("nas_docker_compose_list"),
+  nasDockerComposeAction: (action: "start" | "stop" | "restart", projectName: string) =>
+    invoke<Record<string, unknown>>("nas_docker_compose_action", { action, projectName }),
+  nasDiskSmart: (sn: string) => invoke<Record<string, unknown>>("nas_disk_smart", { sn }),
+  nasDiskSleepCheck: () => invoke<Record<string, unknown>>("nas_disk_sleep_check"),
   nasDownloadTasks: (taskType: "all" | "loading" | "complete" = "all", start = 0, size = 100) =>
     invoke<Record<string, unknown>>("nas_download_tasks", { taskType, start, size }),
   nasDownloadDirs: () => invoke<Record<string, unknown>>("nas_download_dirs"),

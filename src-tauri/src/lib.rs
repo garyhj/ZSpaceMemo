@@ -897,6 +897,29 @@ async fn nas_docker_compose_list(state: State<'_, AppState>) -> Result<Value, St
 }
 
 #[tauri::command]
+async fn nas_docker_compose_action(
+    state: State<'_, AppState>,
+    action: String,
+    project_name: String,
+) -> Result<Value, String> {
+    state
+        .toolbox
+        .docker_compose_action(&action, &project_name)
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+async fn nas_disk_smart(state: State<'_, AppState>, sn: String) -> Result<Value, String> {
+    state.toolbox.disk_smart_report(&sn).await.map_err(map_err)
+}
+
+#[tauri::command]
+async fn nas_disk_sleep_check(state: State<'_, AppState>) -> Result<Value, String> {
+    state.toolbox.disk_sleep_check().await.map_err(map_err)
+}
+
+#[tauri::command]
 async fn nas_download_tasks(
     state: State<'_, AppState>,
     task_type: Option<String>,
@@ -1589,6 +1612,9 @@ pub fn run() {
             nas_docker_logs,
             nas_docker_images_list,
             nas_docker_compose_list,
+            nas_docker_compose_action,
+            nas_disk_smart,
+            nas_disk_sleep_check,
             nas_download_tasks,
             nas_download_dirs,
             nas_download_add,

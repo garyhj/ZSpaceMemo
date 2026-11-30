@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { ModalDialog } from "../../components/Modal";
+import { cleanDockerLogs } from "../../utils/docker";
 import { formatBytes } from "../../utils/format";
 
 interface Props {
@@ -119,6 +120,7 @@ export function DockerBoardView({ onToast }: Props) {
   const [loading, setLoading] = useState(false);
   const [actingId, setActingId] = useState<string | null>(null);
   const [logsTarget, setLogsTarget] = useState<{ name: string; text: string } | null>(null);
+  const [logFilter, setLogFilter] = useState("");
   const [copiedLogs, setCopiedLogs] = useState(false);
 
   async function copyLogs() {
@@ -197,16 +199,42 @@ export function DockerBoardView({ onToast }: Props) {
     }
   }
 
+  async function runComposeAction(p: ComposeItem, action: "start" | "stop" | "restart") {
+    const zh = action === "start" ? "启动" : action === "stop" ? "停止" : "重启";
+    if (
+      action === "stop" &&
+      !(await confirmAction({
+        title: "停止 Compose 项目",
+        message: `确定停止 Compose 项目「${p.name}」吗？`,
+        confirmText: "停止",
+        danger: true,
+      }))
+    ) {
+      return;
+    }
+    setActingId(`compose:${p.name}`);
+    try {
+      await api.nasDockerComposeAction(action, p.name);
+      onToast(`已触发${zh} Compose 项目「${p.name}」`);
+      await refresh("compose");
+    } catch (e) {
+      onToast(`${zh}失败：${String(e)}`);
+    } finally {
+      setActingId(null);
+    }
+  }
+
   async function openLogs(c: ContainerItem) {
+    setLogFilter("");
     setLogsTarget({ name: c.name, text: "正在加载最近 100 条日志…" });
     try {
       const res = await api.nasDockerLogs(c.id);
       const raw = res.logs ?? res.data ?? res.content ?? res;
       const text =
         typeof raw === "string"
-          ? raw
+          ? cleanDockerLogs(raw)
           : Array.isArray(raw)
-          ? raw.join("\n")
+          ? cleanDockerLogs(raw.join("\n"))
           : JSON.stringify(raw, null, 2);
       setLogsTarget({ name: c.name, text: text || "（暂无日志）" });
     } catch (e) {
@@ -364,21 +392,55 @@ export function DockerBoardView({ onToast }: Props) {
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-              {filteredComposes.map((p, i) => (
-                <div
-                  key={`${p.name}-${i}`}
-                  className="rounded-xl border border-slate-200 bg-white p-4 text-xs space-y-1.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-sm font-semibold text-slate-900">{p.name}</span>
-                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600">
-                      {p.status}
-                    </span>
+              {filteredComposes.map((p, i) => {
+                const busy = actingId === `compose:${p.name}`;
+                return (
+                  <div
+                    key={`${p.name}-${i}`}
+                    className="flex flex-col justify-between gap-2.5 rounded-xl border border-slate-200 bg-white p-4 text-xs"
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-sm font-semibold text-slate-900">{p.name}</span>
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600">
+                          {p.status}
+                        </span>
+                      </div>
+                      {p.services && <div className="text-slate-500">服务：{p.services}</div>}
+                      {p.path && <div className="truncate font-mono text-[11px] text-slate-400">{p.path}</div>}
+                    </div>
+                    <div className="flex items-center justify-end gap-1.5 border-t border-slate-100 pt-2">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void runComposeAction(p, "start")}
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                      >
+                        <Play className="h-3 w-3" />
+                        启动
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void runComposeAction(p, "restart")}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                      >
+                        <RotateCw className="h-3 w-3" />
+                        重启
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void runComposeAction(p, "stop")}
+                        className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1 text-red-600 hover:bg-red-50 disabled:opacity-50"
+                      >
+                        <Square className="h-3 w-3" />
+                        停止
+                      </button>
+                    </div>
                   </div>
-                  {p.services && <div className="text-slate-500">服务：{p.services}</div>}
-                  {p.path && <div className="truncate font-mono text-[11px] text-slate-400">{p.path}</div>}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )
         ) : filtered.length === 0 ? (
@@ -484,9 +546,27 @@ export function DockerBoardView({ onToast }: Props) {
           dialogClassName="w-[min(48rem,calc(100vw-3rem))]"
           className="flex max-h-[80vh] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-slate-950 text-slate-100 shadow-2xl"
         >
-            <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-2.5">
               <span className="text-xs font-semibold">容器日志 · {logsTarget.name}</span>
               <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5">
+                  <Search className="h-3 w-3 text-slate-400" />
+                  <input
+                    value={logFilter}
+                    onChange={(e) => setLogFilter(e.target.value)}
+                    placeholder="过滤关键字"
+                    className="w-28 bg-transparent text-[11px] text-slate-200 outline-none placeholder:text-slate-500"
+                  />
+                  {logFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setLogFilter("")}
+                      className="text-slate-400 hover:text-slate-200"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => void copyLogs()}
@@ -509,7 +589,14 @@ export function DockerBoardView({ onToast }: Props) {
               </div>
             </div>
             <pre className="select-text flex-1 overscroll-contain overflow-auto p-4 font-mono text-[11px] leading-relaxed text-slate-200 whitespace-pre-wrap">
-              {logsTarget.text}
+              {logFilter.trim()
+                ? logsTarget.text
+                    .split("\n")
+                    .filter((line) =>
+                      line.toLowerCase().includes(logFilter.trim().toLowerCase())
+                    )
+                    .join("\n") || "（未匹配到包含该关键字的日志行）"
+                : logsTarget.text}
             </pre>
         </ModalDialog>
       )}

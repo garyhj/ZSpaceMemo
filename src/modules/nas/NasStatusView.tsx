@@ -9,11 +9,14 @@ import {
   Cpu,
   HardDrive,
   MemoryStick,
+  Moon,
   RefreshCw,
   Thermometer,
+  X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../../api";
+import { ModalDialog } from "../../components/Modal";
 import type { AppSettings, SystemOverview } from "../../types";
 
 interface Props {
@@ -196,6 +199,81 @@ export function NasStatusView({ settings, onSettingsChanged, onToast }: Props) {
   const [loading, setLoading] = useState(false);
   const [showRaw, setShowRaw] = useState(false);
   const [copiedRaw, setCopiedRaw] = useState(false);
+  const [sleepLoading, setSleepLoading] = useState(false);
+  const [sleepResult, setSleepResult] = useState<{
+    source: string;
+    items: Record<string, unknown>[];
+    raw: unknown;
+  } | null>(null);
+  const [smartLoadingSn, setSmartLoadingSn] = useState<string | null>(null);
+  const [smartDetail, setSmartDetail] = useState<{
+    name: string;
+    sn: string;
+    isSsd?: boolean;
+    health: string;
+    attributes: Record<string, unknown>[];
+    raw: unknown;
+  } | null>(null);
+
+  async function runSleepCheck() {
+    setSleepLoading(true);
+    try {
+      const res = await api.nasDiskSleepCheck();
+      const source = String(res.source ?? "sleep_check");
+      const payload = res.payload ?? res;
+      const data = asObj(asObj(payload)?.data) ?? asObj(payload) ?? {};
+      const items = asArr(data, ["list", "services", "items", "blockers", "processes", "data"]);
+      setSleepResult({ source, items, raw: payload });
+    } catch (e) {
+      onToast(`休眠诊断失败：${String(e)}`);
+    } finally {
+      setSleepLoading(false);
+    }
+  }
+
+  async function openSmartDetail(disk: Record<string, unknown>, name: string, sn: string) {
+    const embeddedAttrs = asArr(disk, ["attributes", "smart_attrs", "attrs", "items"]);
+    if (!sn) {
+      setSmartDetail({
+        name,
+        sn: "-",
+        isSsd: Boolean(disk.is_ssd),
+        health: pick(disk, ["health", "smart_status", "status", "state"]),
+        attributes: embeddedAttrs,
+        raw: disk,
+      });
+      return;
+    }
+    setSmartLoadingSn(sn);
+    try {
+      const res = await api.nasDiskSmart(sn);
+      const data = asObj(res.data) ?? asObj(res) ?? {};
+      const attrs = asArr(data, ["attributes", "smart_attrs", "attrs", "list", "items"]);
+      setSmartDetail({
+        name,
+        sn,
+        isSsd: typeof data.is_ssd === "boolean" ? data.is_ssd : Boolean(disk.is_ssd),
+        health: pick(data, ["health", "smart_status", "status", "state"]),
+        attributes: attrs.length > 0 ? attrs : embeddedAttrs,
+        raw: res,
+      });
+    } catch (e) {
+      if (embeddedAttrs.length > 0) {
+        setSmartDetail({
+          name,
+          sn,
+          isSsd: Boolean(disk.is_ssd),
+          health: pick(disk, ["health", "smart_status", "status", "state"]),
+          attributes: embeddedAttrs,
+          raw: disk,
+        });
+      } else {
+        onToast(`查询 SMART 详情失败：${String(e)}`);
+      }
+    } finally {
+      setSmartLoadingSn(null);
+    }
+  }
 
   async function copyRawJson() {
     if (!overview) return;
@@ -621,59 +699,140 @@ export function NasStatusView({ settings, onSettingsChanged, onToast }: Props) {
           </div>
         )}
 
-        {/* Disk SMART Health */}
-        {smartRows.length > 0 && (
+        {/* Disk SMART Health & Sleep Diagnostics */}
+        {(smartRows.length > 0 || sleepResult) && (
           <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
-            <div className="flex items-center justify-between text-sm font-semibold text-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-slate-800">
               <span className="inline-flex items-center gap-2">
                 <Thermometer className="h-4 w-4 text-amber-600" />
-                磁盘 SMART 健康巡检
+                磁盘 SMART 健康与休眠巡检
               </span>
-              <span className="text-[11px] font-normal text-slate-400">
-                共 {smartRows.length} 块磁盘
-              </span>
+              <div className="flex items-center gap-2">
+                {smartRows.length > 0 && (
+                  <span className="text-[11px] font-normal text-slate-400">
+                    共 {smartRows.length} 块磁盘
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={sleepLoading}
+                  onClick={() => void runSleepCheck()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                >
+                  <Moon className={`h-3 w-3 text-indigo-500 ${sleepLoading ? "animate-pulse" : ""}`} />
+                  {sleepLoading ? "诊断中…" : "休眠诊断"}
+                </button>
+              </div>
             </div>
-            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-              {smartRows.map((d, idx) => {
-                const name = pick(d, ["name", "disk_name", "model", "device", "slot", "id"]);
-                const health = pick(d, ["health", "smart_status", "status", "state"]);
-                const temp = pickNum(d, ["temp", "temperature", "smart_temp"]);
-                const hours = pickNum(d, ["power_on_hours", "hours", "poh"]);
-                const bad = pickNum(d, ["reallocated_sectors", "bad_sectors", "uncorrectable"]);
-                const warn =
-                  (bad !== null && bad > 0) ||
-                  (temp !== null && temp >= 55) ||
-                  /warn|fail|error|bad|异常|告警/i.test(health);
-                return (
-                  <div
-                    key={idx}
-                    className={`rounded-xl border p-3 text-xs space-y-1 ${
-                      warn
-                        ? "border-amber-200 bg-amber-50/70"
-                        : "border-slate-100 bg-slate-50/70"
-                    }`}
+
+            {sleepResult && (
+              <div className="rounded-xl border border-indigo-100 bg-indigo-50/50 p-3 text-xs space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-indigo-900">
+                    {sleepResult.source === "sleep_check"
+                      ? `硬盘休眠阻断诊断（${sleepResult.items.length} 项）`
+                      : `NAS 活动服务巡检（${sleepResult.items.length} 项）`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSleepResult(null)}
+                    className="text-slate-400 hover:text-slate-700"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate font-semibold text-slate-800">{name}</span>
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                          warn
-                            ? "bg-amber-100 text-amber-800"
-                            : "bg-emerald-50 text-emerald-700"
-                        }`}
-                      >
-                        {health !== "-" ? health : warn ? "关注" : "健康"}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap gap-3 text-[11px] text-slate-500">
-                      {temp !== null && <span>温度：{temp}°C</span>}
-                      {hours !== null && <span>通电：{hours} 小时</span>}
-                      {bad !== null && <span>坏道/重映射：{bad}</span>}
-                    </div>
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {sleepResult.items.length === 0 ? (
+                  <div className="text-emerald-700">
+                    当前未检测到阻止机械硬盘进入休眠的活动服务。
                   </div>
-                );
-              })}
-            </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {sleepResult.items.slice(0, 12).map((item, idx) => {
+                      const title = pick(item, ["title", "name", "service", "process", "id"]);
+                      const reason = pick(item, ["reason", "status", "state", "desc", "description"]);
+                      const advice = pick(item, ["advice", "suggestion", "tip"]);
+                      return (
+                        <div
+                          key={idx}
+                          className="rounded-lg border border-indigo-100 bg-white px-2.5 py-1.5 space-y-0.5"
+                        >
+                          <div className="font-medium text-slate-800">{title}</div>
+                          {reason !== "-" && (
+                            <div className="text-[11px] text-slate-500">原因/状态：{reason}</div>
+                          )}
+                          {advice !== "-" && (
+                            <div className="text-[11px] text-indigo-700">建议：{advice}</div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {smartRows.length > 0 && (
+              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+                {smartRows.map((d, idx) => {
+                  const name = pick(d, ["name", "disk_name", "model", "device", "slot", "id"]);
+                  const sn = pick(d, ["sn", "serial_number", "serial"]);
+                  const health = pick(d, ["health", "smart_status", "status", "state"]);
+                  const temp = pickNum(d, ["temp", "temperature", "smart_temp"]);
+                  const hours = pickNum(d, ["power_on_hours", "hours", "poh"]);
+                  const bad = pickNum(d, ["reallocated_sectors", "bad_sectors", "uncorrectable"]);
+                  const isSsd = Boolean(d.is_ssd) || /nvme|ssd/i.test(name);
+                  const warn =
+                    (bad !== null && bad > 0) ||
+                    (temp !== null && temp >= 55) ||
+                    /warn|fail|error|bad|异常|告警/i.test(health);
+                  const cleanSn = sn !== "-" ? sn : "";
+                  return (
+                    <div
+                      key={idx}
+                      className={`rounded-xl border p-3 text-xs space-y-1.5 ${
+                        warn
+                          ? "border-amber-200 bg-amber-50/70"
+                          : "border-slate-100 bg-slate-50/70"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate font-semibold text-slate-800">{name}</span>
+                          <span className="shrink-0 rounded bg-slate-200/70 px-1.5 py-0.5 text-[10px] text-slate-600">
+                            {isSsd ? "SSD" : "HDD"}
+                          </span>
+                        </div>
+                        <span
+                          className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                            warn
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-emerald-50 text-emerald-700"
+                          }`}
+                        >
+                          {health !== "-" ? health : warn ? "关注" : "健康"}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                        <div className="flex flex-wrap gap-3">
+                          {temp !== null && <span>温度：{temp}°C</span>}
+                          {hours !== null && <span>通电：{hours} 小时</span>}
+                          {bad !== null && <span>坏道/重映射：{bad}</span>}
+                          {cleanSn && <span className="font-mono text-[10px] text-slate-400">SN: {cleanSn}</span>}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={smartLoadingSn === cleanSn && cleanSn !== ""}
+                          onClick={() => void openSmartDetail(d, name, cleanSn)}
+                          className="shrink-0 text-[11px] font-medium text-blue-600 hover:underline disabled:opacity-50"
+                        >
+                          {smartLoadingSn === cleanSn && cleanSn !== "" ? "读取中…" : "SMART 详情"}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -831,6 +990,67 @@ export function NasStatusView({ settings, onSettingsChanged, onToast }: Props) {
           )}
         </div>
       </div>
+
+      {smartDetail && (
+        <ModalDialog
+          open
+          ariaLabel="磁盘 SMART 详情"
+          onClose={() => setSmartDetail(null)}
+          dialogClassName="w-[min(42rem,calc(100vw-3rem))]"
+          className="flex max-h-[80vh] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+        >
+          <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                SMART 健康报告 · {smartDetail.name}
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                类型：{smartDetail.isSsd ? "NVMe / SSD" : "机械硬盘 (HDD)"} · SN：
+                {smartDetail.sn} · 健康状态：{smartDetail.health}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSmartDetail(null)}
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="flex-1 overscroll-contain overflow-y-auto p-4 text-xs">
+            {smartDetail.attributes.length > 0 ? (
+              <table className="w-full border-collapse text-left">
+                <thead>
+                  <tr className="border-b border-slate-200 text-[11px] text-slate-500">
+                    <th className="py-1.5 pr-3 font-medium">属性</th>
+                    <th className="py-1.5 px-3 font-medium">当前值 (Value)</th>
+                    <th className="py-1.5 pl-3 font-medium">原始值 (Raw)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {smartDetail.attributes.map((attr, idx) => (
+                    <tr key={idx} className="hover:bg-slate-50">
+                      <td className="py-1.5 pr-3 font-medium text-slate-700">
+                        {pick(attr, ["name", "attr_name", "id"])}
+                      </td>
+                      <td className="py-1.5 px-3 font-mono text-slate-600">
+                        {pick(attr, ["value", "current", "val"])}
+                      </td>
+                      <td className="py-1.5 pl-3 font-mono text-slate-800">
+                        {pick(attr, ["raw", "raw_value", "raw_str"])}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <pre className="select-text overflow-auto rounded-xl bg-slate-900 p-3 font-mono text-[11px] text-slate-100">
+                {JSON.stringify(smartDetail.raw, null, 2)}
+              </pre>
+            )}
+          </div>
+        </ModalDialog>
+      )}
     </div>
   );
 }

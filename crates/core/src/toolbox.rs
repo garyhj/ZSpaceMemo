@@ -746,6 +746,80 @@ impl ToolboxService {
             .await
     }
 
+    pub async fn docker_compose_action(
+        &self,
+        action: &str,
+        project_name: &str,
+    ) -> AppResult<Value> {
+        if !matches!(action, "start" | "stop" | "restart") {
+            return Err(AppError::Validation(format!(
+                "不支持的 Compose 操作: {action}"
+            )));
+        }
+        let name = project_name.trim();
+        if name.is_empty() {
+            return Err(AppError::Validation("Compose 项目名不能为空".into()));
+        }
+        let params = serde_json::to_string(&json!({
+            "action": action,
+            "name": name
+        }))?;
+        match self
+            .provider
+            .run_cli(&["docker", "compose", "--params", &params, "--yes"], None)
+            .await
+        {
+            Ok(v) => Ok(v),
+            Err(first_err) => {
+                let fallback = serde_json::to_string(&json!({
+                    "action": action,
+                    "project_name": name
+                }))?;
+                self.provider
+                    .run_cli(&["docker", "compose", "--params", &fallback, "--yes"], None)
+                    .await
+                    .map_err(|_| first_err)
+            }
+        }
+    }
+
+    pub async fn disk_smart_report(&self, sn: &str) -> AppResult<Value> {
+        let clean = sn.trim();
+        if clean.is_empty() {
+            return Err(AppError::Validation("硬盘序列号 (SN) 不能为空".into()));
+        }
+        let params = serde_json::to_string(&json!({ "sn": clean }))?;
+        self.provider
+            .run_cli(&["storage", "smart", "--params", &params], None)
+            .await
+    }
+
+    /// Diagnose active services preventing mechanical disk sleep.
+    /// Attempts official `raw POST /disk/sleep_check` first and gracefully falls back to `system services`.
+    pub async fn disk_sleep_check(&self) -> AppResult<Value> {
+        if let Ok(val) = self
+            .provider
+            .run_cli(
+                &["raw", "POST", "/disk/sleep_check", "--params", "{}"],
+                None,
+            )
+            .await
+        {
+            return Ok(json!({
+                "source": "sleep_check",
+                "payload": val,
+            }));
+        }
+        let services = self
+            .provider
+            .run_cli(&["system", "services", "--params", "{}"], None)
+            .await?;
+        Ok(json!({
+            "source": "services",
+            "payload": services,
+        }))
+    }
+
     // --- NAS Downloader Dashboard (`download tasks` / `download manage` / `download control`) ---
 
     pub async fn download_tasks(&self, task_type: &str, start: u32, size: u32) -> AppResult<Value> {
