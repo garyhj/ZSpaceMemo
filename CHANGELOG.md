@@ -2,6 +2,14 @@
 
 All notable changes to **ZSpace Kit（极空工具箱）** (repository `ZSpaceMemo`) are documented in this file.
 
+## [0.8.4] - 2026-11-30
+
+### Added
+- **硬盘休眠状态诊断**：NAS 状态页新增「休眠诊断」按钮，检测活跃服务与阻塞硬盘休眠的潜在任务（兼容未支持专用接口的设备自动回退系统服务巡检）。
+- **单盘 SMART 属性明细**：硬盘列表新增 SSD/HDD 介质标签、序列号（SN）与「SMART 详情」弹窗，按盘号查询并展示通电时长、温度、重映射扇区等 SMART 属性表。
+- **Docker Compose 一键启停与重启**：Docker 看板「Compose」页新增启动、重启、停止操作按钮（停止前带二次确认，自动兼容 `name` / `project_name` 参数字段）。
+- **Docker 容器日志清洗与关键字过滤**：自动剥离 Docker 多路复用流 8 字节头部控制字符与 ANSI 转义序列，并在日志弹窗内提供实时关键字筛选。
+
 ## [0.8.3] - 2026-11-27
 
 ### Fixed
