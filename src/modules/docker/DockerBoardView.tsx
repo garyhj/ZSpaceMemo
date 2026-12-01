@@ -1,44 +1,20 @@
-import { Box, Check, Copy, Layers, Play, RefreshCw, RotateCw, Search, Square, Terminal, X } from "lucide-react";
+import { Box, Check, ChevronRight, Copy, Layers, Play, RefreshCw, RotateCw, Search, Square, Terminal, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { ModalDialog } from "../../components/Modal";
-import { cleanDockerLogs } from "../../utils/docker";
+import {
+  cleanDockerLogs,
+  matchComposeContainers,
+  parseCompose,
+  parseContainers,
+  type ComposeItem,
+  type ContainerItem,
+} from "../../utils/docker";
 import { formatBytes } from "../../utils/format";
 
 interface Props {
   onToast: (msg: string) => void;
-}
-
-interface ContainerItem {
-  id: string;
-  name: string;
-  image: string;
-  state: string;
-  statusText: string;
-  running: boolean;
-  cpu?: string;
-  mem?: string;
-}
-
-function parseContainers(data: Record<string, unknown>): ContainerItem[] {
-  const arr =
-    (Array.isArray(data) ? data : data.list ?? data.containers ?? data.data ?? data.items) as
-      | Record<string, unknown>[]
-      | undefined;
-  if (!Array.isArray(arr)) return [];
-  return arr.map((r) => {
-    const id = String(r.id ?? r.container_id ?? r.Id ?? "");
-    const rawName = r.name ?? r.Names ?? r.container_name ?? id.slice(0, 12);
-    const name = Array.isArray(rawName)
-      ? String(rawName[0] ?? "").replace(/^\//, "")
-      : String(rawName).replace(/^\//, "");
-    const image = String(r.image ?? r.Image ?? "-");
-    const state = String(r.state ?? r.State ?? r.status ?? "").toLowerCase();
-    const statusText = String(r.status_text ?? r.Status ?? r.status ?? state);
-    const running = state === "running" || statusText.toLowerCase().startsWith("up");
-    return { id, name, image, state, statusText, running };
-  });
 }
 
 function parseStatsMap(data: Record<string, unknown>): Record<string, { cpu?: string; mem?: string }> {
@@ -66,13 +42,6 @@ interface ImageItem {
   created: string;
 }
 
-interface ComposeItem {
-  name: string;
-  status: string;
-  services: string;
-  path: string;
-}
-
 function parseImages(data: Record<string, unknown>): ImageItem[] {
   const arr =
     (Array.isArray(data) ? data : data.list ?? data.images ?? data.data ?? data.items) as
@@ -94,27 +63,12 @@ function parseImages(data: Record<string, unknown>): ImageItem[] {
   });
 }
 
-function parseCompose(data: Record<string, unknown>): ComposeItem[] {
-  const arr =
-    (Array.isArray(data)
-      ? data
-      : data.list ?? data.projects ?? data.stacks ?? data.compose ?? data.data ?? data.items) as
-      | Record<string, unknown>[]
-      | undefined;
-  if (!Array.isArray(arr)) return [];
-  return arr.map((r) => ({
-    name: String(r.name ?? r.project_name ?? r.Name ?? "未命名项目"),
-    status: String(r.status ?? r.Status ?? r.state ?? "未知"),
-    services: String(r.services ?? r.Services ?? r.container_count ?? ""),
-    path: String(r.path ?? r.config_files ?? r.ConfigFiles ?? r.dir ?? ""),
-  }));
-}
-
 export function DockerBoardView({ onToast }: Props) {
   const [tab, setTab] = useState<"containers" | "images" | "compose">("containers");
   const [containers, setContainers] = useState<ContainerItem[]>([]);
   const [images, setImages] = useState<ImageItem[]>([]);
   const [composes, setComposes] = useState<ComposeItem[]>([]);
+  const [selectedComposeName, setSelectedComposeName] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "running" | "stopped">("all");
   const [loading, setLoading] = useState(false);
@@ -135,6 +89,26 @@ export function DockerBoardView({ onToast }: Props) {
     }
   }
 
+  function applyContainersWithStats(
+    listRes: PromiseSettledResult<Record<string, unknown>>,
+    statsRes: PromiseSettledResult<Record<string, unknown>>,
+    notifyOnError: boolean
+  ) {
+    if (listRes.status === "fulfilled") {
+      const list = parseContainers(listRes.value);
+      const stats = statsRes.status === "fulfilled" ? parseStatsMap(statsRes.value) : {};
+      setContainers(
+        list.map((c) => ({
+          ...c,
+          cpu: stats[c.id]?.cpu ?? stats[c.name]?.cpu,
+          mem: stats[c.id]?.mem ?? stats[c.name]?.mem,
+        }))
+      );
+    } else if (notifyOnError) {
+      onToast(`获取容器列表失败：${String(listRes.reason)}`);
+    }
+  }
+
   async function refresh(targetTab = tab) {
     setLoading(true);
     try {
@@ -143,25 +117,22 @@ export function DockerBoardView({ onToast }: Props) {
           api.nasDockerList(),
           api.nasDockerStats(),
         ]);
-        if (listRes.status === "fulfilled") {
-          const list = parseContainers(listRes.value);
-          const stats = statsRes.status === "fulfilled" ? parseStatsMap(statsRes.value) : {};
-          setContainers(
-            list.map((c) => ({
-              ...c,
-              cpu: stats[c.id]?.cpu ?? stats[c.name]?.cpu,
-              mem: stats[c.id]?.mem ?? stats[c.name]?.mem,
-            }))
-          );
-        } else {
-          onToast(`获取容器列表失败：${String(listRes.reason)}`);
-        }
+        applyContainersWithStats(listRes, statsRes, true);
       } else if (targetTab === "images") {
         const res = await api.nasDockerImagesList();
         setImages(parseImages(res));
       } else {
-        const res = await api.nasDockerComposeList();
-        setComposes(parseCompose(res));
+        const [composeRes, listRes, statsRes] = await Promise.allSettled([
+          api.nasDockerComposeList(),
+          api.nasDockerList(),
+          api.nasDockerStats(),
+        ]);
+        if (composeRes.status === "fulfilled") {
+          setComposes(parseCompose(composeRes.value));
+        } else {
+          onToast(`获取 Compose 列表失败：${String(composeRes.reason)}`);
+        }
+        applyContainersWithStats(listRes, statsRes, false);
       }
     } catch (e) {
       onToast(`加载失败：${String(e)}`);
@@ -268,6 +239,22 @@ export function DockerBoardView({ onToast }: Props) {
       ? composes
       : composes.filter((p) => p.name.toLowerCase().includes(kw) || p.path.toLowerCase().includes(kw));
   }, [composes, query]);
+
+  const composeContainersMap = useMemo(() => {
+    const map = new Map<string, ContainerItem[]>();
+    for (const p of composes) {
+      map.set(`${p.name}::${p.path}`, matchComposeContainers(p, containers));
+    }
+    return map;
+  }, [composes, containers]);
+
+  const selectedCompose = useMemo(
+    () => (selectedComposeName ? composes.find((p) => `${p.name}::${p.path}` === selectedComposeName) ?? null : null),
+    [composes, selectedComposeName]
+  );
+  const selectedComposeContainers = selectedCompose
+    ? composeContainersMap.get(`${selectedCompose.name}::${selectedCompose.path}`) ?? []
+    : [];
 
   return (
     <div className="flex min-w-0 flex-1 flex-col bg-white">
@@ -393,50 +380,104 @@ export function DockerBoardView({ onToast }: Props) {
           ) : (
             <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
               {filteredComposes.map((p, i) => {
+                const key = `${p.name}::${p.path}`;
                 const busy = actingId === `compose:${p.name}`;
+                const matched = composeContainersMap.get(key) ?? [];
+                const matchedRunning = matched.filter((c) => c.running).length;
+                const isRunningStatus = p.status.toLowerCase().includes("running");
                 return (
                   <div
-                    key={`${p.name}-${i}`}
-                    className="flex flex-col justify-between gap-2.5 rounded-xl border border-slate-200 bg-white p-4 text-xs"
+                    key={`${key}-${i}`}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setSelectedComposeName(key)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setSelectedComposeName(key);
+                      }
+                    }}
+                    className="group flex cursor-pointer flex-col justify-between gap-2.5 rounded-xl border border-slate-200 bg-white p-4 text-left text-xs transition hover:border-blue-300 hover:shadow-xs"
                   >
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-sm font-semibold text-slate-900">{p.name}</span>
-                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600">
+                        <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-sm font-semibold text-slate-900 group-hover:text-blue-700">
+                          <span className="truncate">{p.name}</span>
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-300 transition group-hover:translate-x-0.5 group-hover:text-blue-500" />
+                        </span>
+                        <span
+                          className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${
+                            isRunningStatus
+                              ? "bg-emerald-50 text-emerald-700"
+                              : "bg-slate-100 text-slate-600"
+                          }`}
+                        >
                           {p.status}
                         </span>
                       </div>
                       {p.services && <div className="text-slate-500">服务：{p.services}</div>}
                       {p.path && <div className="truncate font-mono text-[11px] text-slate-400">{p.path}</div>}
+                      {matched.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                          {matched.slice(0, 4).map((c) => (
+                            <span
+                              key={c.id}
+                              className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600"
+                            >
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full ${
+                                  c.running ? "bg-emerald-500" : "bg-slate-300"
+                                }`}
+                              />
+                              <span className="max-w-28 truncate">{c.composeService ?? c.name}</span>
+                            </span>
+                          ))}
+                          {matched.length > 4 && (
+                            <span className="text-[10px] text-slate-400">
+                              +{matched.length - 4}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
-                    <div className="flex items-center justify-end gap-1.5 border-t border-slate-100 pt-2">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void runComposeAction(p, "start")}
-                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                    <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2">
+                      <span className="text-[11px] text-slate-400 group-hover:text-blue-600">
+                        {matched.length > 0
+                          ? `查看容器（${matchedRunning}/${matched.length} 运行中）`
+                          : "点击查看关联容器"}
+                      </span>
+                      <div
+                        className="flex items-center gap-1.5"
+                        onClick={(e) => e.stopPropagation()}
                       >
-                        <Play className="h-3 w-3" />
-                        启动
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void runComposeAction(p, "restart")}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-                      >
-                        <RotateCw className="h-3 w-3" />
-                        重启
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void runComposeAction(p, "stop")}
-                        className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1 text-red-600 hover:bg-red-50 disabled:opacity-50"
-                      >
-                        <Square className="h-3 w-3" />
-                        停止
-                      </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void runComposeAction(p, "start")}
+                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                        >
+                          <Play className="h-3 w-3" />
+                          启动
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void runComposeAction(p, "restart")}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                        >
+                          <RotateCw className="h-3 w-3" />
+                          重启
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void runComposeAction(p, "stop")}
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1 text-red-600 hover:bg-red-50 disabled:opacity-50"
+                        >
+                          <Square className="h-3 w-3" />
+                          停止
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );
@@ -537,6 +578,213 @@ export function DockerBoardView({ onToast }: Props) {
           </div>
         )}
       </div>
+
+      {selectedCompose && (
+        <ModalDialog
+          open
+          ariaLabel={`Compose 项目 · ${selectedCompose.name}`}
+          onClose={() => setSelectedComposeName(null)}
+          dialogClassName="w-[min(46rem,calc(100vw-3rem))]"
+          className="flex max-h-[82vh] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-800 shadow-2xl"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-5 py-3.5">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex items-center gap-2">
+                <h2 className="truncate text-sm font-semibold text-slate-900">
+                  {selectedCompose.name}
+                </h2>
+                <span
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${
+                    selectedCompose.status.toLowerCase().includes("running")
+                      ? "bg-emerald-50 text-emerald-700"
+                      : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {selectedCompose.status}
+                </span>
+              </div>
+              {selectedCompose.path && (
+                <div className="truncate font-mono text-[11px] text-slate-400">
+                  {selectedCompose.path}
+                </div>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 text-xs">
+              <button
+                type="button"
+                disabled={actingId === `compose:${selectedCompose.name}`}
+                onClick={() => void runComposeAction(selectedCompose, "start")}
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+              >
+                <Play className="h-3 w-3" />
+                启动
+              </button>
+              <button
+                type="button"
+                disabled={actingId === `compose:${selectedCompose.name}`}
+                onClick={() => void runComposeAction(selectedCompose, "restart")}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+              >
+                <RotateCw className="h-3 w-3" />
+                重启
+              </button>
+              <button
+                type="button"
+                disabled={actingId === `compose:${selectedCompose.name}`}
+                onClick={() => void runComposeAction(selectedCompose, "stop")}
+                className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1 text-red-600 hover:bg-red-50 disabled:opacity-50"
+              >
+                <Square className="h-3 w-3" />
+                停止
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedComposeName(null)}
+                className="ml-1 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 overscroll-contain overflow-y-auto bg-slate-50/50 p-4">
+            <div className="mb-2.5 flex items-center justify-between text-xs text-slate-500">
+              <span>
+                关联容器（{selectedComposeContainers.filter((c) => c.running).length}/
+                {selectedComposeContainers.length} 运行中）
+              </span>
+              <button
+                type="button"
+                onClick={() => void refresh("compose")}
+                className="inline-flex items-center gap-1 text-[11px] text-blue-600 hover:underline"
+              >
+                <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
+                刷新状态
+              </button>
+            </div>
+
+            {selectedComposeContainers.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-slate-200 bg-white py-10 text-center text-slate-400">
+                <Box className="h-8 w-8 text-slate-200" strokeWidth={1.5} />
+                <div className="space-y-1">
+                  <p className="text-xs font-medium text-slate-600">
+                    暂未匹配到该项目的运行容器
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    可能项目尚未创建容器，或容器未携带标准 Compose 标签
+                  </p>
+                </div>
+                {selectedCompose.name !== "未命名项目" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuery(selectedCompose.name);
+                      setFilter("all");
+                      setSelectedComposeName(null);
+                      setTab("containers");
+                    }}
+                    className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100"
+                  >
+                    在「容器」页按项目名筛选
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {selectedComposeContainers.map((c) => {
+                  const cBusy = actingId === c.id;
+                  return (
+                    <div
+                      key={c.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-xs"
+                    >
+                      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                        <span
+                          className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
+                            c.running ? "bg-emerald-500" : "bg-slate-300"
+                          }`}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="truncate font-semibold text-slate-900">
+                              {c.name}
+                            </span>
+                            {c.composeService && c.composeService !== c.name && (
+                              <span className="rounded bg-blue-50 px-1.5 py-0.5 font-mono text-[10px] text-blue-700">
+                                {c.composeService}
+                              </span>
+                            )}
+                            <span
+                              className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                                c.running
+                                  ? "bg-emerald-50 text-emerald-700"
+                                  : "bg-slate-100 text-slate-500"
+                              }`}
+                            >
+                              {c.running ? "运行中" : "已停止"}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 truncate font-mono text-[11px] text-slate-400">
+                            {c.image}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap gap-3 text-[11px] text-slate-500">
+                            <span>{c.statusText}</span>
+                            {c.cpu && <span>CPU: {c.cpu}</span>}
+                            {c.mem && <span>内存: {c.mem}</span>}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        {!c.running ? (
+                          <button
+                            type="button"
+                            disabled={cBusy}
+                            onClick={() => void runAction(c, "start")}
+                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                          >
+                            <Play className="h-3 w-3" />
+                            启动
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              disabled={cBusy}
+                              onClick={() => void runAction(c, "restart")}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                            >
+                              <RotateCw className="h-3 w-3" />
+                              重启
+                            </button>
+                            <button
+                              type="button"
+                              disabled={cBusy}
+                              onClick={() => void runAction(c, "stop")}
+                              className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2 py-1 text-red-600 hover:bg-red-50 disabled:opacity-50"
+                            >
+                              <Square className="h-3 w-3" />
+                              停止
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void openLogs(c)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-slate-600 hover:bg-slate-50"
+                        >
+                          <Terminal className="h-3 w-3" />
+                          日志
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </ModalDialog>
+      )}
 
       {logsTarget && (
         <ModalDialog

@@ -760,27 +760,28 @@ impl ToolboxService {
         if name.is_empty() {
             return Err(AppError::Validation("Compose 项目名不能为空".into()));
         }
-        let params = serde_json::to_string(&json!({
-            "action": action,
-            "name": name
-        }))?;
-        match self
-            .provider
-            .run_cli(&["docker", "compose", "--params", &params, "--yes"], None)
-            .await
-        {
-            Ok(v) => Ok(v),
-            Err(first_err) => {
-                let fallback = serde_json::to_string(&json!({
-                    "action": action,
-                    "project_name": name
-                }))?;
-                self.provider
-                    .run_cli(&["docker", "compose", "--params", &fallback, "--yes"], None)
-                    .await
-                    .map_err(|_| first_err)
+        let candidates = [
+            json!({ "action": action, "name": name }),
+            json!({ "action": action, "project_name": name }),
+            json!({ "action": action, "projectName": name }),
+        ];
+        let mut first_err: Option<AppError> = None;
+        for payload in candidates {
+            let params = serde_json::to_string(&payload)?;
+            match self
+                .provider
+                .run_cli(&["docker", "compose", "--params", &params, "--yes"], None)
+                .await
+            {
+                Ok(v) => return Ok(v),
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
             }
         }
+        Err(first_err.unwrap_or_else(|| AppError::NasUnavailable("Compose 操作失败".into())))
     }
 
     pub async fn disk_smart_report(&self, sn: &str) -> AppResult<Value> {
@@ -827,7 +828,7 @@ impl ToolboxService {
         let norm_type = normalize_download_task_type(task_type);
 
         let p_ctrl = serde_json::to_string(&json!({
-            "action": "tasks/details",
+            "action": "details",
             "task_type": norm_type,
             "start": start,
             "size": clamped_size
@@ -862,7 +863,7 @@ impl ToolboxService {
     }
 
     pub async fn download_dirs(&self) -> AppResult<Value> {
-        let params = serde_json::to_string(&json!({ "action": "downloaddir" }))?;
+        let params = serde_json::to_string(&json!({ "action": "directories" }))?;
         self.provider
             .run_cli(&["download", "control", "--params", &params], None)
             .await
@@ -900,12 +901,24 @@ impl ToolboxService {
     pub async fn download_manage_action(&self, action: &str, ids: Vec<Value>) -> AppResult<Value> {
         let params = build_download_manage_action_params(action, &ids)?;
         let params_str = serde_json::to_string(&params)?;
-        self.provider
+        match self
+            .provider
             .run_cli(
                 &["download", "manage", "--params", &params_str, "--yes"],
                 None,
             )
             .await
+        {
+            Ok(v) => Ok(v),
+            Err(first_err) => self
+                .provider
+                .run_cli(
+                    &["download", "control", "--params", &params_str, "--yes"],
+                    None,
+                )
+                .await
+                .map_err(|_| first_err),
+        }
     }
 }
 

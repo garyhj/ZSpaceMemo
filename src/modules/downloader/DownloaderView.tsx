@@ -161,11 +161,25 @@ function parseDownloadTasks(payload: Record<string, unknown>): DownloadTaskItem[
     const name = String(
       r.name ?? r.title ?? r.task_name ?? r.filename ?? r.uri ?? r.url ?? `任务 #${idKey}`
     ).trim();
-    const size = numVal(r.total_size ?? r.size ?? r.total_length ?? r.file_size);
-    const completedSize = numVal(
-      r.completed_size ?? r.download_size ?? r.downloaded ?? r.finished_size ?? r.have_size
+    const size = numVal(
+      r.total_size ?? r.totalSize ?? r.size ?? r.total_length ?? r.totalLength ?? r.file_size ?? r.fileSize
     );
-    let progress = numVal(r.progress ?? r.percent ?? r.ratio);
+    const completedSize = numVal(
+      r.completed_size ??
+        r.completedSize ??
+        r.download_size ??
+        r.downloadSize ??
+        r.downloaded ??
+        r.finished_size ??
+        r.finishedSize ??
+        r.have_size ??
+        r.haveSize
+    );
+    const rawPct = r.progress ?? r.percent ?? r.ratio;
+    let progress =
+      typeof rawPct === "string"
+        ? numVal(rawPct.replace(/%$/, ""))
+        : numVal(rawPct);
     if (progress > 0 && progress <= 1 && size > 0 && r.ratio !== undefined) {
       progress = progress * 100;
     } else if (progress === 0 && size > 0 && completedSize > 0) {
@@ -174,10 +188,12 @@ function parseDownloadTasks(payload: Record<string, unknown>): DownloadTaskItem[
     progress = Math.max(0, Math.min(100, Math.round(progress * 10) / 10));
 
     const downSpeed = numVal(
-      r.download_speed ?? r.speed ?? r.dl_speed ?? r.down_speed ?? r.rateDownload
+      r.download_speed ?? r.downloadSpeed ?? r.speed ?? r.dl_speed ?? r.down_speed ?? r.rateDownload
     );
-    const upSpeed = numVal(r.upload_speed ?? r.up_speed ?? r.rateUpload);
-    const dir = String(r.save_path ?? r.dir ?? r.download_dir ?? r.path ?? "").trim();
+    const upSpeed = numVal(r.upload_speed ?? r.uploadSpeed ?? r.up_speed ?? r.rateUpload);
+    const dir = String(
+      r.save_path ?? r.savePath ?? r.dir ?? r.download_dir ?? r.downloadDir ?? r.path ?? ""
+    ).trim();
     const errorMsg = String(r.err_msg ?? r.error_msg ?? r.fail_reason ?? "").trim() || undefined;
     const { group, text } = classifyStatus(r, progress);
 
@@ -559,9 +575,9 @@ export function DownloaderView({ settings, onToast }: Props) {
           <div className="flex h-full min-h-60 flex-col items-center justify-center gap-2 text-slate-400">
             <ArrowDownToLine className="h-10 w-10 text-slate-200" strokeWidth={1.5} />
             <span className="text-sm">{loading ? "正在读取下载任务…" : "当前没有匹配的下载任务"}</span>
-            {rawJson && Boolean((rawJson as Record<string, unknown>).control_error || (rawJson as Record<string, unknown>).list_error) && (
+            {rawJson && Boolean((rawJson as Record<string, unknown>).list_error) && (
               <span className="max-w-md text-center text-[11px] text-amber-600">
-                部分接口返回提示：{String((rawJson as Record<string, unknown>).control_error ?? (rawJson as Record<string, unknown>).list_error)}
+                下载任务列表接口提示：{String((rawJson as Record<string, unknown>).list_error)}
               </span>
             )}
           </div>
