@@ -6,6 +6,7 @@ import type { AppSettings, AuthStatus, ConnectionMode, NasDoctorReport } from ".
 import { usePrefs } from "../utils/prefs";
 import type { ReleaseUpdateInfo, UpdateProgressEvent } from "../utils/updater";
 import { ModalDialog } from "./Modal";
+import { AboutUpdateTab } from "./settings/AboutUpdateTab";
 import { ConnectionTab } from "./settings/ConnectionTab";
 import { FnosConnectionTab } from "./settings/FnosConnectionTab";
 import { GeneralTab } from "./settings/GeneralTab";
@@ -40,15 +41,15 @@ export function SettingsModal({
   onSettingsChanged,
 }: Props) {
   const prefs = usePrefs();
-  const [tab, setTab] = useState<"general" | "connection" | "fnos" | "shortcuts">(
-    updateInfo?.has_update ? "connection" : "general"
+  const [tab, setTab] = useState<"general" | "connection" | "fnos" | "shortcuts" | "about">(
+    updateInfo?.has_update ? "about" : "general"
   );
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const settingsRef = useRef<AppSettings | null>(null);
   const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const [notifPerm, setNotifPerm] = useState<"granted" | "denied" | "prompt" | "unknown">("unknown");
-  const [appVersion, setAppVersion] = useState("0.8.5");
+  const [appVersion, setAppVersion] = useState("1.0.0");
   const [localUpdate, setLocalUpdate] = useState<ReleaseUpdateInfo | null>(updateInfo ?? null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
 
@@ -302,11 +303,14 @@ export function SettingsModal({
             value={tab}
             options={[
               ["general", "常规"],
-              ["connection", localUpdate?.has_update ? "极空间与更新 ●" : "极空间与更新"],
+              ["connection", "极空间"],
               ["fnos", "飞牛 fnOS"],
               ["shortcuts", "快捷键"],
+              ["about", localUpdate?.has_update ? "关于与更新 ●" : "关于与更新"],
             ]}
-            onChange={(v) => setTab(v as "general" | "connection" | "fnos" | "shortcuts")}
+            onChange={(v) =>
+              setTab(v as "general" | "connection" | "fnos" | "shortcuts" | "about")
+            }
           />
         </div>
         <button
@@ -323,7 +327,21 @@ export function SettingsModal({
 
       {/* Fixed-Height Content Area (prevents layout jitter across tabs) */}
       <div className="h-[420px] max-h-[calc(92vh-96px)] overscroll-contain overflow-y-auto px-5 py-3.5 [scrollbar-gutter:stable]">
-        {tab === "shortcuts" ? (
+        {tab === "about" ? (
+          <AboutUpdateTab
+            appVersion={appVersion}
+            checkingUpdate={checkingUpdate}
+            setCheckingUpdate={setCheckingUpdate}
+            installingUpdate={installingUpdate}
+            localUpdate={localUpdate}
+            setLocalUpdate={setLocalUpdate}
+            updateProgress={updateProgress}
+            updateError={updateError}
+            setMsg={setMsg}
+            onUpdateChecked={onUpdateChecked}
+            onInstallUpdate={onInstallUpdate}
+          />
+        ) : tab === "shortcuts" ? (
           <ShortcutsTab
             settings={settings}
             shortcutDraft={shortcutDraft}
@@ -359,22 +377,11 @@ export function SettingsModal({
             isInsecureHttp={isInsecureHttp}
             busy={busy}
             diagnosing={diagnosing}
-            installingUpdate={installingUpdate}
-            checkingUpdate={checkingUpdate}
-            setCheckingUpdate={setCheckingUpdate}
-            appVersion={appVersion}
-            localUpdate={localUpdate}
-            setLocalUpdate={setLocalUpdate}
-            updateProgress={updateProgress}
-            updateError={updateError}
             doctorReport={doctorReport}
-            setMsg={setMsg}
             saveConnectionSettings={saveConnectionSettings}
             handleDoctor={handleDoctor}
             handleInitCategory={handleInitCategory}
             onLogout={onLogout}
-            onUpdateChecked={onUpdateChecked}
-            onInstallUpdate={onInstallUpdate}
           />
         ) : (
           <GeneralTab

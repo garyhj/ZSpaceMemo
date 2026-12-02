@@ -1,24 +1,13 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Activity,
   Check,
-  Download,
-  FolderOpen,
   Globe,
   LogOut,
   RefreshCw,
   ShieldAlert,
-  Sparkles,
   Wifi,
 } from "lucide-react";
-import { api } from "../../api";
 import type { AppSettings, AuthStatus, ConnectionMode, NasDoctorReport } from "../../types";
-import {
-  checkLatestRelease,
-  formatBytesCompact,
-  type ReleaseUpdateInfo,
-  type UpdateProgressEvent,
-} from "../../utils/updater";
 import { confirmAction } from "../ConfirmDialog";
 import { Segmented } from "./shared";
 
@@ -39,22 +28,11 @@ interface Props {
   isInsecureHttp: boolean;
   busy: boolean;
   diagnosing: boolean;
-  installingUpdate: boolean;
-  checkingUpdate: boolean;
-  setCheckingUpdate: (v: boolean) => void;
-  appVersion: string;
-  localUpdate: ReleaseUpdateInfo | null;
-  setLocalUpdate: (v: ReleaseUpdateInfo | null) => void;
-  updateProgress?: UpdateProgressEvent | null;
-  updateError?: string | null;
   doctorReport: NasDoctorReport | null;
-  setMsg: (msg: string) => void;
   saveConnectionSettings: () => Promise<boolean>;
   handleDoctor: () => Promise<void>;
   handleInitCategory: () => Promise<void>;
   onLogout: () => Promise<void>;
-  onUpdateChecked?: (info: ReleaseUpdateInfo) => void;
-  onInstallUpdate?: (info: ReleaseUpdateInfo) => Promise<void>;
 }
 
 export function ConnectionTab({
@@ -74,22 +52,11 @@ export function ConnectionTab({
   isInsecureHttp,
   busy,
   diagnosing,
-  installingUpdate,
-  checkingUpdate,
-  setCheckingUpdate,
-  appVersion,
-  localUpdate,
-  setLocalUpdate,
-  updateProgress,
-  updateError,
   doctorReport,
-  setMsg,
   saveConnectionSettings,
   handleDoctor,
   handleInitCategory,
   onLogout,
-  onUpdateChecked,
-  onInstallUpdate,
 }: Props) {
   return (
     <div className="grid h-full grid-cols-1 gap-3 md:grid-cols-2">
@@ -248,126 +215,37 @@ export function ConnectionTab({
         </div>
       </div>
 
-      {/* Right card: Doctor Result, Version & Logs */}
+      {/* Right card: ZSpace Doctor Result & Notebook Categories */}
       <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-3.5 text-xs space-y-2.5">
-        <div className="space-y-2">
+        <div className="space-y-2.5">
           <div className="flex items-center justify-between">
-            <span className="font-semibold text-slate-800">版本与诊断状态</span>
-            <span className="font-mono text-[11px] text-slate-500">v{appVersion}</span>
+            <span className="font-semibold text-slate-800">极空间连接诊断与分类</span>
+            {doctorReport && (
+              <span className={doctorReport.ok ? "font-medium text-emerald-600" : "font-medium text-red-500"}>
+                {doctorReport.ok
+                  ? `正常 · ${doctorReport.latency_ms}ms`
+                  : `异常 · ${doctorReport.latency_ms}ms`}
+              </span>
+            )}
           </div>
 
-          {localUpdate?.has_update && (
-            <div className="space-y-1.5 rounded-lg border border-blue-200 bg-blue-50 p-2.5 text-blue-800">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1 font-medium">
-                  <Sparkles className="h-3.5 w-3.5 text-blue-600" />
-                  发现新版 v{localUpdate.latest_version}
-                  {(localUpdate.asset_size ?? 0) > 0 && (
-                    <span className="text-[11px] font-normal text-blue-600">
-                      （{formatBytesCompact(localUpdate.asset_size)}）
-                    </span>
-                  )}
-                </span>
-                <div className="flex items-center gap-1">
-                  {localUpdate.auto_install_supported && onInstallUpdate && (
-                    <button
-                      type="button"
-                      disabled={installingUpdate}
-                      onClick={() => void onInstallUpdate(localUpdate)}
-                      className="inline-flex items-center gap-1 rounded bg-blue-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-60"
-                    >
-                      <Download className="h-3 w-3" />
-                      {installingUpdate ? "更新中…" : "立即更新"}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void openUrl(localUpdate.release_url)}
-                    className="rounded border border-blue-200 bg-white px-1.5 py-0.5 text-[11px] text-blue-700 hover:bg-blue-100"
-                  >
-                    详情
-                  </button>
-                </div>
-              </div>
-              {updateProgress && installingUpdate && (
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-blue-700">
-                    <span className="truncate">{updateProgress.message}</span>
-                    <span className="shrink-0 tabular-nums font-medium">
-                      {Math.round(updateProgress.percent)}%
-                    </span>
-                  </div>
-                  <div className="h-1.5 overflow-hidden rounded-full bg-blue-200">
-                    <div
-                      className="h-full rounded-full bg-blue-600 transition-all duration-150"
-                      style={{ width: `${Math.max(4, updateProgress.percent)}%` }}
-                    />
-                  </div>
-                </div>
-              )}
-              {updateError && <div className="text-[11px] text-red-600">{updateError}</div>}
-            </div>
-          )}
-
-          <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2">
-            <button
-              type="button"
-              disabled={checkingUpdate || installingUpdate}
-              onClick={async () => {
-                setCheckingUpdate(true);
-                setMsg("");
-                try {
-                  const info = await checkLatestRelease();
-                  setLocalUpdate(info);
-                  onUpdateChecked?.(info);
-                  setMsg(
-                    info.has_update
-                      ? `发现新版本 v${info.latest_version}${
-                          (info.asset_size ?? 0) > 0
-                            ? `（${formatBytesCompact(info.asset_size)}）`
-                            : ""
-                        }`
-                      : `当前 v${appVersion} 已是最新版本`
-                  );
-                } catch (e) {
-                  setMsg(`检查更新失败：${String(e)}`);
-                } finally {
-                  setCheckingUpdate(false);
-                }
-              }}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3 w-3 ${checkingUpdate ? "animate-spin" : ""}`} />
-              检查更新
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  const dir = await api.openLogsDir();
-                  setMsg(`已打开日志目录：${dir}`);
-                } catch (e) {
-                  setMsg(`打开日志目录失败：${String(e)}`);
-                }
-              }}
-              className="ml-auto inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-slate-700 hover:bg-slate-100"
-            >
-              <FolderOpen className="h-3 w-3" />
-              日志目录
-            </button>
-          </div>
-
-          {/* Diagnostic / Category summary box (constant slot, no height jump) */}
           <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 space-y-1.5">
-            <div className="flex items-center justify-between text-[11px] font-medium text-slate-700">
-              <span>{doctorReport ? "CLI 连接诊断结果" : "记事本分类与诊断信息"}</span>
-              {doctorReport && (
-                <span className={doctorReport.ok ? "text-emerald-600" : "text-red-500"}>
-                  {doctorReport.ok
-                    ? `正常 · ${doctorReport.latency_ms}ms`
-                    : `异常 · ${doctorReport.latency_ms}ms`}
-                </span>
-              )}
+            <div className="text-[11px] font-medium text-slate-700">记事本分类绑定</div>
+            <div className="space-y-1 text-[11px] text-slate-500">
+              <div>
+                待办：{settings.todo_category_name}
+                {settings.todo_category_id ? ` (#${settings.todo_category_id})` : " (未建)"}
+              </div>
+              <div>
+                便签：{settings.sticky_category_name}
+                {settings.sticky_category_id ? ` (#${settings.sticky_category_id})` : " (未建)"}
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 space-y-1.5">
+            <div className="text-[11px] font-medium text-slate-700">
+              {doctorReport ? "CLI 连接诊断结果" : "连接与传输说明"}
             </div>
             {doctorReport ? (
               <div className="space-y-1 text-[11px] text-slate-600">
@@ -382,25 +260,17 @@ export function ConnectionTab({
                     {doctorReport.error}
                   </div>
                 ) : (
-                  <pre className="select-text max-h-24 overscroll-contain overflow-auto rounded bg-slate-900 p-2 font-mono text-[10px] text-slate-200 whitespace-pre-wrap">
+                  <pre className="select-text max-h-36 overscroll-contain overflow-auto rounded bg-slate-900 p-2 font-mono text-[10px] text-slate-200 whitespace-pre-wrap">
                     {JSON.stringify(doctorReport.details, null, 2)}
                   </pre>
                 )}
               </div>
             ) : (
-              <div className="space-y-1 text-[11px] text-slate-500">
-                <div>
-                  待办：{settings.todo_category_name}
-                  {settings.todo_category_id ? ` (#${settings.todo_category_id})` : " (未建)"}
-                  {" · "}便签：{settings.sticky_category_name}
-                  {settings.sticky_category_id ? ` (#${settings.sticky_category_id})` : " (未建)"}
-                </div>
-                <div className="text-slate-400">
-                  • 文件快传箱自动保障至少 300s 传输超时。
-                </div>
-                <div className="inline-flex items-start gap-1 text-slate-400">
-                  <ShieldAlert className="mt-0.5 h-3 w-3 shrink-0" />
-                  <span>在外移动办公请切回「自动」，在家可切换「LAN 直连」。</span>
+              <div className="space-y-1.5 text-[11px] text-slate-500">
+                <div>• 文件快传箱自动保障至少 300s 传输超时。</div>
+                <div className="inline-flex items-start gap-1 text-slate-500">
+                  <ShieldAlert className="mt-0.5 h-3 w-3 shrink-0 text-slate-400" />
+                  <span>在外移动办公请切回「自动」，在家局域网可切换「LAN 直连」提速。</span>
                 </div>
               </div>
             )}
@@ -408,7 +278,7 @@ export function ConnectionTab({
         </div>
 
         <div className="text-[11px] text-slate-400">
-          滚动日志已自动脱敏 · 安装包更新启用 SHA-256 校验
+          内置官方 zspace-cli · 与飞牛 fnOS 凭据隔离互不影响
         </div>
       </div>
     </div>
