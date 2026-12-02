@@ -15,9 +15,12 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
 import { confirmAction } from "../../components/ConfirmDialog";
-import type { AppSettings } from "../../types";
+import { NasSwitcher } from "../../components/NasSwitcher";
+import type { AppSettings, NasVendor } from "../../types";
 
 interface Props {
+  activeNas: NasVendor;
+  onSwitchNas: (vendor: NasVendor) => void;
   settings: AppSettings | null;
   onToast: (msg: string) => void;
 }
@@ -250,7 +253,11 @@ function extractDownloadDirs(payload: unknown): string[] {
   return Array.from(new Set(out));
 }
 
-export function DownloaderView({ settings, onToast }: Props) {
+export function DownloaderView({ activeNas, onSwitchNas, settings, onToast }: Props) {
+  const defaultDir =
+    activeNas === "fnos"
+      ? settings?.fnos_drop_dir || "/vol1/downloads"
+      : settings?.nas_drop_dir ?? "";
   const [tasks, setTasks] = useState<DownloadTaskItem[]>([]);
   const [rawJson, setRawJson] = useState<Record<string, unknown> | null>(null);
   const [showRaw, setShowRaw] = useState(false);
@@ -264,7 +271,7 @@ export function DownloaderView({ settings, onToast }: Props) {
 
   const [showAdd, setShowAdd] = useState(false);
   const [uriInput, setUriInput] = useState("");
-  const [dirInput, setDirInput] = useState(settings?.nas_drop_dir ?? "");
+  const [dirInput, setDirInput] = useState(defaultDir);
   const [dirOptions, setDirOptions] = useState<string[]>([]);
   const [adding, setAdding] = useState(false);
   const refreshSeqRef = useRef(0);
@@ -417,7 +424,10 @@ export function DownloaderView({ settings, onToast }: Props) {
     <div className="flex min-w-0 flex-1 flex-col bg-white">
       <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 px-5 py-3">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight text-slate-900">NAS 下载器</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-lg font-semibold tracking-tight text-slate-900">NAS 下载器</h1>
+            <NasSwitcher activeNas={activeNas} onChange={onSwitchNas} />
+          </div>
           <p className="text-[11px] text-slate-400">
             共 {tasks.length} 个任务 · {activeCount} 个下载中 · ↓ {fmtSpeed(totalDownSpeed)} · ↑{" "}
             {fmtSpeed(totalUpSpeed)}

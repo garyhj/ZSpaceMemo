@@ -83,11 +83,19 @@ jobs:
             cli_url: "https://update.zenithspace.net/AgentToolkit/20261023/zspace-cli-v0.3.11-darwin-arm64"
             cli_sha256: "f438303c204702e5028751c1c3a26d0c5ff0dc956801a6ef6dd30fbbb4338f7d"
             sidecar: "src-tauri/binaries/zspace-cli-aarch64-apple-darwin"
+            fnos_gz_name: "fnos-cli-0.5.1-darwin-arm64.gz"
+            fnos_gz_sha256: "9bd388844e202f034ee30027093da4f9e2c408ab4293e76a81fabb64a1f9a7fe"
+            fnos_bin_sha256: "2196ac4d029d37d8170ad3b8e35277d5b454368462eafd9503d5b76647d838bb"
+            fnos_sidecar: "src-tauri/binaries/fnos-cli-aarch64-apple-darwin"
           - platform: windows-latest
             args: ""
             cli_url: "https://update.zenithspace.net/AgentToolkit/20261023/zspace-cli-v0.3.11-windows-x64.exe"
             cli_sha256: "5d5f1468dab6fd6151b03a96d7ddfd0aaf579730b4f37cbcc30ddfcdf54a8031"
             sidecar: "src-tauri/binaries/zspace-cli-x86_64-pc-windows-msvc.exe"
+            fnos_gz_name: "fnos-cli-0.5.1-windows-x64.gz"
+            fnos_gz_sha256: "61cecbce2434f1eb6edabefaa0664cae16d375e6fdd005250e40c1f4dce3bb58"
+            fnos_bin_sha256: "53cbcd3b4d36bd2f70833e265ab1575d622d82593d425cc1cad078daf073bbb58"
+            fnos_sidecar: "src-tauri/binaries/fnos-cli-x86_64-pc-windows-msvc.exe"
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -107,17 +115,31 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-      - name: Download & verify official zspace-cli sidecar (v0.3.11)
+      - name: Download & verify official zspace-cli (v0.3.11) and fnos-cli (v0.5.1) sidecars
         shell: bash
         run: |
           mkdir -p src-tauri/binaries
+          verify_sha256() {
+            local expected="$1"
+            local file="$2"
+            if command -v sha256sum >/dev/null 2>&1; then
+              echo "${expected}  ${file}" | sha256sum -c -
+            else
+              echo "${expected}  ${file}" | shasum -a 256 -c -
+            fi
+          }
           curl -fsSL "${{ matrix.cli_url }}" -o "${{ matrix.sidecar }}"
-          if command -v sha256sum >/dev/null 2>&1; then
-            echo "${{ matrix.cli_sha256 }}  ${{ matrix.sidecar }}" | sha256sum -c -
-          else
-            echo "${{ matrix.cli_sha256 }}  ${{ matrix.sidecar }}" | shasum -a 256 -c -
-          fi
+          verify_sha256 "${{ matrix.cli_sha256 }}" "${{ matrix.sidecar }}"
           chmod +x "${{ matrix.sidecar }}" || true
+
+          FNOS_GZ="src-tauri/binaries/${{ matrix.fnos_gz_name }}"
+          curl -fsSL "https://github.com/fnnas-labs/fnos-cli-skill/releases/download/v0.5.1/${{ matrix.fnos_gz_name }}" -o "${FNOS_GZ}" \
+            || curl -fsSL "https://registry.npmmirror.com/-/binary/fnos-cli/v0.5.1/${{ matrix.fnos_gz_name }}" -o "${FNOS_GZ}"
+          verify_sha256 "${{ matrix.fnos_gz_sha256 }}" "${FNOS_GZ}"
+          gzip -dc "${FNOS_GZ}" > "${{ matrix.fnos_sidecar }}"
+          rm -f "${FNOS_GZ}"
+          verify_sha256 "${{ matrix.fnos_bin_sha256 }}" "${{ matrix.fnos_sidecar }}"
+          chmod +x "${{ matrix.fnos_sidecar }}" || true
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
       - name: Run Tauri desktop Rust unit tests

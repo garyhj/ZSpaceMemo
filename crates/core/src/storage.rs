@@ -42,6 +42,22 @@ pub struct AppSettings {
     pub global_shortcut: String,
     #[serde(default = "default_credential_store")]
     pub credential_store: String,
+    #[serde(default = "default_active_nas")]
+    pub active_nas: String,
+    #[serde(default = "default_fnos_profile")]
+    pub fnos_profile: String,
+    #[serde(default)]
+    pub fnos_host: Option<String>,
+    #[serde(default = "default_fnos_port")]
+    pub fnos_port: u16,
+    #[serde(default = "default_fnos_scheme")]
+    pub fnos_scheme: String,
+    #[serde(default)]
+    pub fnos_allow_insecure_http: bool,
+    #[serde(default)]
+    pub fnos_tls_insecure: bool,
+    #[serde(default)]
+    pub fnos_drop_dir: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -66,6 +82,22 @@ fn default_global_shortcut() -> String {
 
 fn default_credential_store() -> String {
     "file".into()
+}
+
+fn default_active_nas() -> String {
+    "zspace".into()
+}
+
+fn default_fnos_profile() -> String {
+    "home".into()
+}
+
+fn default_fnos_port() -> u16 {
+    5666
+}
+
+fn default_fnos_scheme() -> String {
+    "auto".into()
 }
 
 impl AppSettings {
@@ -165,6 +197,67 @@ impl AppSettings {
             )));
         }
         next.credential_store = cs;
+
+        let active_nas = next.active_nas.trim().to_ascii_lowercase();
+        if !matches!(active_nas.as_str(), "zspace" | "fnos") {
+            return Err(crate::error::AppError::Validation(format!(
+                "不支持的 NAS 类型：{active_nas}（仅支持 zspace / fnos）"
+            )));
+        }
+        next.active_nas = active_nas;
+
+        let fnos_profile = next.fnos_profile.trim().to_string();
+        if fnos_profile.is_empty() {
+            next.fnos_profile = default_fnos_profile();
+        } else if !fnos_profile
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        {
+            return Err(crate::error::AppError::Validation(
+                "飞牛 Profile 名称仅支持 ASCII 字母、数字、_、-、.".into(),
+            ));
+        } else {
+            next.fnos_profile = fnos_profile;
+        }
+
+        next.fnos_host = next
+            .fnos_host
+            .take()
+            .map(|s| {
+                let trimmed = s.trim().trim_end_matches('/');
+                trimmed
+                    .strip_prefix("https://")
+                    .or_else(|| trimmed.strip_prefix("http://"))
+                    .unwrap_or(trimmed)
+                    .to_string()
+            })
+            .filter(|s| !s.is_empty());
+        if let Some(h) = &next.fnos_host {
+            if h.chars().any(|c| c.is_whitespace() || c.is_control()) || h.contains('/') {
+                return Err(crate::error::AppError::Validation(
+                    "飞牛主机地址仅填写 IP 或域名（例如 192.168.1.100 或 xxx.fnos.net）".into(),
+                ));
+            }
+        }
+
+        if next.fnos_port == 0 {
+            next.fnos_port = default_fnos_port();
+        }
+
+        let fnos_scheme = next.fnos_scheme.trim().to_ascii_lowercase();
+        if !matches!(fnos_scheme.as_str(), "auto" | "http" | "https") {
+            return Err(crate::error::AppError::Validation(format!(
+                "不支持的飞牛协议类型：{fnos_scheme}（仅支持 auto / http / https）"
+            )));
+        }
+        next.fnos_scheme = fnos_scheme;
+
+        next.fnos_drop_dir = next
+            .fnos_drop_dir
+            .take()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty());
+
         Ok(next)
     }
 }
@@ -193,6 +286,14 @@ impl Default for AppSettings {
             cli_timeout_secs: default_cli_timeout(),
             global_shortcut: default_global_shortcut(),
             credential_store: default_credential_store(),
+            active_nas: default_active_nas(),
+            fnos_profile: default_fnos_profile(),
+            fnos_host: None,
+            fnos_port: default_fnos_port(),
+            fnos_scheme: default_fnos_scheme(),
+            fnos_allow_insecure_http: false,
+            fnos_tls_insecure: false,
+            fnos_drop_dir: None,
         }
     }
 }

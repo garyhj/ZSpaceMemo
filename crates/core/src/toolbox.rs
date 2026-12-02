@@ -1,11 +1,35 @@
 use crate::error::{AppError, AppResult};
+use crate::provider::fnos_cli::FnosCliProvider;
 use crate::provider::official_cli::OfficialCliNotebookProvider;
 use crate::storage::LocalStorage;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NasVendor {
+    ZSpace,
+    Fnos,
+}
+
+impl NasVendor {
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "fnos" => Self::Fnos,
+            _ => Self::ZSpace,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ZSpace => "zspace",
+            Self::Fnos => "fnos",
+        }
+    }
+}
 
 const MAX_UPLOAD_FILES_PER_BATCH: usize = 500;
 const MAX_UPLOAD_DIR_DEPTH: usize = 16;
@@ -251,26 +275,57 @@ pub fn build_upload_plan<P: AsRef<Path>>(
     Ok(plan)
 }
 
-/// Official `zspace-cli` toolbox adapter (File Drop/Search, NAS Status & Events, Docker Dashboard).
+/// Multi-NAS toolbox adapter supporting both official `zspace-cli` and `fnos-cli`
+/// (File Drop/Search, NAS Status & Events, Docker Dashboard, Downloader).
 pub struct ToolboxService {
     provider: Arc<OfficialCliNotebookProvider>,
+    fnos: Arc<FnosCliProvider>,
     storage: Arc<LocalStorage>,
+    active_nas: RwLock<NasVendor>,
 }
 
 impl ToolboxService {
-    pub fn new(provider: Arc<OfficialCliNotebookProvider>, storage: Arc<LocalStorage>) -> Self {
-        Self { provider, storage }
+    pub fn new(
+        provider: Arc<OfficialCliNotebookProvider>,
+        fnos: Arc<FnosCliProvider>,
+        storage: Arc<LocalStorage>,
+        initial_nas: NasVendor,
+    ) -> Self {
+        Self {
+            provider,
+            fnos,
+            storage,
+            active_nas: RwLock::new(initial_nas),
+        }
+    }
+
+    pub fn active_nas(&self) -> NasVendor {
+        *self.active_nas.read().unwrap()
+    }
+
+    pub fn set_active_nas(&self, vendor: NasVendor) {
+        *self.active_nas.write().unwrap() = vendor;
     }
 
     // --- File Drop & Search ---
 
     pub async fn file_space(&self) -> AppResult<Value> {
+        if self.active_nas() == NasVendor::Fnos {
+            return self.fnos.run_cli(&["storage", "overview"], None).await;
+        }
         self.provider
             .run_cli(&["file", "space", "--params", "{}"], None)
             .await
     }
 
     pub async fn file_list(&self, path: &str, start: u32, num: u32) -> AppResult<Value> {
+        if self.active_nas() == NasVendor::Fnos {
+            let trimmed = path.trim();
+            if trimmed.is_empty() || trimmed == "/" {
+                return self.fnos.run_cli(&["file", "ls"], None).await;
+            }
+            return self.fnos.run_cli(&["file", "ls", trimmed], None).await;
+        }
         let params = serde_json::to_string(&json!({
             "path": path,
             "start": start,
@@ -284,6 +339,16 @@ impl ToolboxService {
     }
 
     pub async fn search_files(&self, name: &str, file_path: Option<&str>) -> AppResult<Value> {
+        if self.active_nas() == NasVendor::Fnos {
+            let kw = name.trim();
+            if let Some(fp) = file_path
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.starts_with("/vol"))
+            {
+                return self.fnos.run_cli(&["file", "search", kw, fp], None).await;
+            }
+            return self.fnos.run_cli(&["file", "search", kw], None).await;
+        }
         let mut obj = json!({
             "name": name,
             "start": 0,
@@ -299,6 +364,13 @@ impl ToolboxService {
     }
 
     pub async fn mkdir(&self, parent: &str, name: &str) -> AppResult<Value> {
+        if self.active_nas() == NasVendor::Fnos {
+            let target = format!("{}/{}", parent.trim().trim_end_matches('/'), name.trim());
+            return self
+                .fnos
+                .run_cli(&["file", "mkdir", &target, "--yes"], None)
+                .await;
+        }
         let params = serde_json::to_string(&json!({
             "parent": parent,
             "name": name.trim(),
@@ -334,6 +406,24 @@ impl ToolboxService {
             return Err(AppError::Validation(format!(
                 "仅支持上传单个文件（不支持文件夹）：{local_path}"
             )));
+        }
+        if self.active_nas() == NasVendor::Fnos {
+            let overwrite = if rename_on_conflict { "rename" } else { "skip" };
+            return self
+                .fnos
+                .run_cli(
+                    &[
+                        "file",
+                        "upload",
+                        base_dir,
+                        local_path,
+                        "--overwrite",
+                        overwrite,
+                        "--yes",
+                    ],
+                    Some(300),
+                )
+                .await;
         }
         let (parent, file_name) = crate::provider::official_cli::split_local_root_and_name(
             path,
@@ -497,7 +587,12 @@ impl ToolboxService {
             || clean_nas.chars().any(|c| c.is_control())
             || clean_nas.split('/').any(|seg| seg == "..")
         {
-            return Err(AppError::Validation("无效的极空间源文件路径".into()));
+            return Err(AppError::Validation("无效的 NAS 源文件路径".into()));
+        }
+        if self.active_nas() == NasVendor::Fnos {
+            return Err(AppError::Validation(
+                "飞牛 fnos-cli 暂不支持直接拉取文件落盘，请在飞牛 Web 端下载该文件".into(),
+            ));
         }
         let dest = Path::new(local_dest);
         let (parent, file_name) = crate::provider::official_cli::split_local_root_and_name(
@@ -526,6 +621,81 @@ impl ToolboxService {
     // --- NAS System Status & Events ---
 
     pub async fn system_overview(&self) -> AppResult<SystemOverview> {
+        if self.active_nas() == NasVendor::Fnos {
+            let (
+                sys_res,
+                cpu_res,
+                mem_res,
+                net_res,
+                fan_res,
+                ov_res,
+                pools_res,
+                disks_res,
+                warn_res,
+            ) = tokio::join!(
+                self.fnos.run_cli(&["system", "info"], None),
+                self.fnos.run_cli(&["monitor", "cpu"], None),
+                self.fnos.run_cli(&["monitor", "memory"], None),
+                self.fnos.run_cli(&["monitor", "net"], None),
+                self.fnos.run_cli(&["monitor", "sys-fan"], None),
+                self.fnos.run_cli(&["storage", "overview"], None),
+                self.fnos.run_cli(&["storage", "pools"], None),
+                self.fnos.run_cli(&["storage", "disks"], None),
+                self.fnos.run_cli(&["monitor", "sys-warn"], None),
+            );
+            let mut errors = Vec::new();
+            let mut collect = |label: &str, r: AppResult<Value>| -> Option<Value> {
+                match r {
+                    Ok(v) => Some(v),
+                    Err(e) => {
+                        errors.push(format!("{label}: {e}"));
+                        None
+                    }
+                }
+            };
+            let basic = collect("系统信息", sys_res);
+            let cpu = collect("CPU", cpu_res);
+            let memory = collect("内存", mem_res);
+            let network = collect("网络", net_res);
+            let fan = collect("风扇", fan_res);
+            let stg_ov = collect("存储总览", ov_res);
+            let pools = collect("存储池", pools_res);
+            let disks = collect("磁盘", disks_res);
+            let warnings = collect("告警", warn_res);
+
+            let system = if basic.is_some() || cpu.is_some() || memory.is_some() {
+                Some(json!({
+                    "vendor": "fnos",
+                    "basic": basic,
+                    "cpu": cpu,
+                    "memory": memory,
+                    "network": network,
+                    "fan": fan,
+                }))
+            } else {
+                None
+            };
+            let storage = if stg_ov.is_some() || pools.is_some() {
+                Some(json!({
+                    "overview": stg_ov,
+                    "pools": pools,
+                }))
+            } else {
+                None
+            };
+            if system.is_none() && storage.is_none() && disks.is_none() {
+                return Err(AppError::NasUnavailable(errors.join("; ")));
+            }
+            return Ok(SystemOverview {
+                system,
+                storage,
+                disk: disks,
+                smart: None,
+                backup: warnings,
+                errors,
+            });
+        }
+
         let p_sys = serde_json::to_string(&json!({
             "fields": ["basic", "cpu", "memory", "fan", "network", "disk"],
             "include_polling": true
@@ -599,6 +769,9 @@ impl ToolboxService {
     }
 
     pub async fn list_events(&self, event_type: &str, num: u32) -> AppResult<Value> {
+        if self.active_nas() == NasVendor::Fnos {
+            return self.fnos.run_cli(&["monitor", "sys-warn"], None).await;
+        }
         let params = serde_json::to_string(&json!({
             "action": "list",
             "event_type": event_type,
@@ -693,6 +866,12 @@ impl ToolboxService {
     // --- Docker Dashboard ---
 
     pub async fn docker_list(&self) -> AppResult<Value> {
+        if self.active_nas() == NasVendor::Fnos {
+            return self
+                .fnos
+                .run_cli(&["docker", "container", "ls", "--all"], None)
+                .await;
+        }
         let params = serde_json::to_string(&json!({ "action": "list" }))?;
         self.provider
             .run_cli(&["docker", "containers", "--params", &params], None)
@@ -700,6 +879,9 @@ impl ToolboxService {
     }
 
     pub async fn docker_stats(&self) -> AppResult<Value> {
+        if self.active_nas() == NasVendor::Fnos {
+            return self.fnos.run_cli(&["docker", "stats"], None).await;
+        }
         let params = serde_json::to_string(&json!({ "action": "stats" }))?;
         self.provider
             .run_cli(&["docker", "containers", "--params", &params], None)
@@ -709,6 +891,15 @@ impl ToolboxService {
     pub async fn docker_action(&self, action: &str, container_id: &str) -> AppResult<Value> {
         if !matches!(action, "start" | "stop" | "restart") {
             return Err(AppError::Validation(format!("不支持的容器操作: {action}")));
+        }
+        if self.active_nas() == NasVendor::Fnos {
+            return self
+                .fnos
+                .run_cli(
+                    &["docker", "container", action, container_id, "--yes"],
+                    None,
+                )
+                .await;
         }
         let params = serde_json::to_string(&json!({
             "action": action,
@@ -723,6 +914,18 @@ impl ToolboxService {
     }
 
     pub async fn docker_logs(&self, container_id: &str) -> AppResult<Value> {
+        if self.active_nas() == NasVendor::Fnos {
+            let inspect = self
+                .fnos
+                .run_cli(&["docker", "container", "inspect", container_id], None)
+                .await?;
+            return Ok(json!({
+                "logs": format!(
+                    "（飞牛 fnos-cli 暂未开放容器日志流，以下为容器 inspect 详情）\n\n{}",
+                    serde_json::to_string_pretty(&inspect).unwrap_or_default()
+                )
+            }));
+        }
         let params = serde_json::to_string(&json!({
             "action": "logs",
             "container_id": container_id
@@ -733,6 +936,9 @@ impl ToolboxService {
     }
 
     pub async fn docker_images_list(&self) -> AppResult<Value> {
+        if self.active_nas() == NasVendor::Fnos {
+            return self.fnos.run_cli(&["docker", "image", "ls"], None).await;
+        }
         let params = serde_json::to_string(&json!({ "action": "list" }))?;
         self.provider
             .run_cli(&["docker", "images", "--params", &params], None)
@@ -740,6 +946,9 @@ impl ToolboxService {
     }
 
     pub async fn docker_compose_list(&self) -> AppResult<Value> {
+        if self.active_nas() == NasVendor::Fnos {
+            return self.fnos.run_cli(&["docker", "compose", "ls"], None).await;
+        }
         let params = serde_json::to_string(&json!({ "action": "list" }))?;
         self.provider
             .run_cli(&["docker", "compose", "--params", &params], None)
@@ -759,6 +968,51 @@ impl ToolboxService {
         let name = project_name.trim();
         if name.is_empty() {
             return Err(AppError::Validation("Compose 项目名不能为空".into()));
+        }
+        if self.active_nas() == NasVendor::Fnos {
+            let payload = serde_json::to_string(&json!({ "name": name }))?;
+            if action == "restart" {
+                let _ = self
+                    .fnos
+                    .run_cli(
+                        &[
+                            "docker",
+                            "request",
+                            "appcgi.dockermgr.composeStop",
+                            "--json",
+                            &payload,
+                            "--yes",
+                        ],
+                        Some(60),
+                    )
+                    .await?;
+                return self
+                    .fnos
+                    .run_cli(
+                        &[
+                            "docker",
+                            "request",
+                            "appcgi.dockermgr.composeStart",
+                            "--json",
+                            &payload,
+                            "--yes",
+                        ],
+                        Some(60),
+                    )
+                    .await;
+            }
+            let endpoint = if action == "start" {
+                "appcgi.dockermgr.composeStart"
+            } else {
+                "appcgi.dockermgr.composeStop"
+            };
+            return self
+                .fnos
+                .run_cli(
+                    &["docker", "request", endpoint, "--json", &payload, "--yes"],
+                    Some(60),
+                )
+                .await;
         }
         let candidates = [
             json!({ "action": action, "name": name }),
@@ -787,7 +1041,12 @@ impl ToolboxService {
     pub async fn disk_smart_report(&self, sn: &str) -> AppResult<Value> {
         let clean = sn.trim();
         if clean.is_empty() {
-            return Err(AppError::Validation("硬盘序列号 (SN) 不能为空".into()));
+            return Err(AppError::Validation(
+                "硬盘标识 (SN / 设备名) 不能为空".into(),
+            ));
+        }
+        if self.active_nas() == NasVendor::Fnos {
+            return self.fnos.run_cli(&["storage", "smart", clean], None).await;
         }
         let params = serde_json::to_string(&json!({ "sn": clean }))?;
         self.provider
@@ -798,6 +1057,13 @@ impl ToolboxService {
     /// Diagnose active services preventing mechanical disk sleep.
     /// Attempts official `raw POST /disk/sleep_check` first and gracefully falls back to `system services`.
     pub async fn disk_sleep_check(&self) -> AppResult<Value> {
+        if self.active_nas() == NasVendor::Fnos {
+            let services = self.fnos.run_cli(&["monitor", "proc-srv"], None).await?;
+            return Ok(json!({
+                "source": "services",
+                "payload": services,
+            }));
+        }
         if let Ok(val) = self
             .provider
             .run_cli(
@@ -824,6 +1090,18 @@ impl ToolboxService {
     // --- NAS Downloader Dashboard (`download tasks` / `download manage` / `download control`) ---
 
     pub async fn download_tasks(&self, task_type: &str, start: u32, size: u32) -> AppResult<Value> {
+        if self.active_nas() == NasVendor::Fnos {
+            let (list_res, stat_res) = tokio::join!(
+                self.fnos.run_cli(&["download", "ls"], None),
+                self.fnos.run_cli(&["download", "stat"], None),
+            );
+            return match (stat_res, list_res) {
+                (Ok(stat), Ok(list)) => Ok(json!({ "control": stat, "tasks": list })),
+                (Err(e), Ok(list)) => Ok(json!({ "tasks": list, "control_error": e.to_string() })),
+                (Ok(stat), Err(e)) => Ok(json!({ "control": stat, "list_error": e.to_string() })),
+                (Err(_), Err(e2)) => Err(e2),
+            };
+        }
         let clamped_size = size.clamp(1, 1000);
         let norm_type = normalize_download_task_type(task_type);
 
@@ -863,6 +1141,9 @@ impl ToolboxService {
     }
 
     pub async fn download_dirs(&self) -> AppResult<Value> {
+        if self.active_nas() == NasVendor::Fnos {
+            return self.fnos.run_cli(&["system", "vols"], None).await;
+        }
         let params = serde_json::to_string(&json!({ "action": "directories" }))?;
         self.provider
             .run_cli(&["download", "control", "--params", &params], None)
@@ -871,6 +1152,31 @@ impl ToolboxService {
 
     pub async fn download_add(&self, uri: &str, dir: Option<&str>) -> AppResult<Value> {
         let clean_uri = validate_download_uri(uri)?;
+        if self.active_nas() == NasVendor::Fnos {
+            let save_dir = dir
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    AppError::Validation(
+                        "飞牛下载器需要指定保存目录（例如 /vol1/downloads）".into(),
+                    )
+                })?;
+            if save_dir.chars().any(|c| c.is_control())
+                || save_dir.split('/').any(|seg| seg == "..")
+                || !save_dir.starts_with("/vol")
+            {
+                return Err(AppError::Validation(
+                    "飞牛保存目录须为有效的 /vol{n}/... 路径".into(),
+                ));
+            }
+            return self
+                .fnos
+                .run_cli(
+                    &["download", "add-uri", &clean_uri, save_dir, "--yes"],
+                    Some(60),
+                )
+                .await;
+        }
         let mut obj = json!({
             "action": "add",
             "uri": clean_uri
@@ -900,6 +1206,33 @@ impl ToolboxService {
 
     pub async fn download_manage_action(&self, action: &str, ids: Vec<Value>) -> AppResult<Value> {
         let params = build_download_manage_action_params(action, &ids)?;
+        if self.active_nas() == NasVendor::Fnos {
+            let mapped = match action {
+                "start" => "resume",
+                "stop" => "pause",
+                "delete" => "rm",
+                _ => {
+                    return Err(AppError::Validation(format!(
+                        "不支持的下载任务控制动作: {action}"
+                    )));
+                }
+            };
+            let mut os_args = vec![
+                std::ffi::OsString::from("download"),
+                std::ffi::OsString::from(mapped),
+            ];
+            for id in &ids {
+                let s = id
+                    .as_str()
+                    .map(|v| v.to_string())
+                    .or_else(|| id.as_i64().map(|n| n.to_string()))
+                    .or_else(|| id.as_u64().map(|n| n.to_string()))
+                    .unwrap_or_else(|| id.to_string());
+                os_args.push(std::ffi::OsString::from(s));
+            }
+            os_args.push(std::ffi::OsString::from("--yes"));
+            return self.fnos.run_cli_os(&os_args, Some(30)).await;
+        }
         let params_str = serde_json::to_string(&params)?;
         match self
             .provider

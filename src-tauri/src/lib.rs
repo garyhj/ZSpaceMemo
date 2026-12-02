@@ -25,6 +25,9 @@ use zspace_memo_core::models::{
     CalendarTaskItem, CreateTaskInput, OccurrenceActionStatus, OccurrenceView, RepeatRule, Task,
     TaskSort, TaskView, UpdateTaskInput,
 };
+use zspace_memo_core::provider::fnos_cli::{
+    FnosAuthStatus, FnosCliProvider, FnosConnectionConfig, FnosOAuthStart,
+};
 use zspace_memo_core::provider::official_cli::{
     CliConnectionConfig, NasDoctorReport, OAuthStartInfo, OfficialCliNotebookProvider,
 };
@@ -33,7 +36,7 @@ use zspace_memo_core::recurrence::{describe_rule_zh, generate_occurrences};
 use zspace_memo_core::service::{SyncSummary, TaskService};
 use zspace_memo_core::sticky::{CreateStickyInput, StickyNote, StickyService, UpdateStickyInput};
 use zspace_memo_core::storage::{AppSettings, LocalStorage, NotificationRecord};
-use zspace_memo_core::toolbox::{SystemOverview, ToolboxService, UploadBatchSummary};
+use zspace_memo_core::toolbox::{NasVendor, SystemOverview, ToolboxService, UploadBatchSummary};
 
 #[tauri::command]
 async fn auth_status(state: State<'_, AppState>) -> Result<AuthStatus, String> {
@@ -56,6 +59,44 @@ async fn submit_oauth_code(
 #[tauri::command]
 async fn logout(state: State<'_, AppState>) -> Result<(), String> {
     state.provider.logout().await.map_err(map_err)
+}
+
+#[tauri::command]
+async fn fnos_auth_status(state: State<'_, AppState>) -> Result<FnosAuthStatus, String> {
+    state.fnos.auth_status().await.map_err(map_err)
+}
+
+#[tauri::command]
+async fn fnos_auth_start(state: State<'_, AppState>) -> Result<FnosOAuthStart, String> {
+    state.fnos.auth_start().await.map_err(map_err)
+}
+
+#[tauri::command]
+async fn fnos_auth_exchange_code(
+    state: State<'_, AppState>,
+    code: String,
+) -> Result<FnosAuthStatus, String> {
+    state.fnos.auth_exchange_code(&code).await.map_err(map_err)
+}
+
+#[tauri::command]
+async fn fnos_logout(state: State<'_, AppState>) -> Result<(), String> {
+    state.fnos.logout().await.map_err(map_err)
+}
+
+#[tauri::command]
+async fn fnos_doctor(state: State<'_, AppState>) -> Result<NasDoctorReport, String> {
+    state.fnos.doctor().await.map_err(map_err)
+}
+
+#[tauri::command]
+fn set_active_nas(state: State<'_, AppState>, vendor: String) -> Result<String, String> {
+    let parsed = NasVendor::parse(&vendor);
+    let mut cfg = state.storage.load_settings().unwrap_or_default();
+    cfg.active_nas = parsed.as_str().to_string();
+    state.service.save_settings(&cfg).map_err(map_err)?;
+    state.toolbox.set_active_nas(parsed);
+    Ok(parsed.as_str().to_string())
 }
 
 #[tauri::command]
@@ -122,6 +163,12 @@ async fn save_settings(
     state
         .provider
         .set_connection_config(CliConnectionConfig::from(&normalized), should_clear_host);
+    state
+        .fnos
+        .update_connection(FnosConnectionConfig::from(&normalized));
+    state
+        .toolbox
+        .set_active_nas(NasVendor::parse(&normalized.active_nas));
     if should_clear_host {
         state.provider.flush_clear_host().await;
     }
@@ -1172,15 +1219,23 @@ pub fn run() {
                 cli_home,
                 "zspace-memo",
             ));
-            if let Ok(saved_cfg) = storage.load_settings() {
-                provider.set_connection_config(CliConnectionConfig::from(&saved_cfg), false);
-                if let Err(e) = sync_os_autostart(app.handle(), saved_cfg.autostart) {
-                    tracing::warn!(error = %e, "failed reconciling autostart on startup");
-                }
+            let saved_cfg = storage.load_settings().unwrap_or_default();
+            provider.set_connection_config(CliConnectionConfig::from(&saved_cfg), false);
+            if let Err(e) = sync_os_autostart(app.handle(), saved_cfg.autostart) {
+                tracing::warn!(error = %e, "failed reconciling autostart on startup");
             }
+            let fnos = Arc::new(FnosCliProvider::from_settings(
+                &saved_cfg,
+                Some(data_dir.join("fnos-cli")),
+            ));
             let service = Arc::new(TaskService::new(provider.clone(), storage.clone()));
             let sticky = Arc::new(StickyService::new(provider.clone(), storage.clone()));
-            let toolbox = Arc::new(ToolboxService::new(provider.clone(), storage.clone()));
+            let toolbox = Arc::new(ToolboxService::new(
+                provider.clone(),
+                fnos.clone(),
+                storage.clone(),
+                NasVendor::parse(&saved_cfg.active_nas),
+            ));
 
             scheduler::spawn_background_scheduler(
                 app.handle().clone(),
@@ -1190,6 +1245,7 @@ pub fn run() {
             );
             app.manage(AppState {
                 provider,
+                fnos,
                 service: service.clone(),
                 sticky: sticky.clone(),
                 toolbox,
@@ -1553,6 +1609,12 @@ pub fn run() {
             start_oauth_login,
             submit_oauth_code,
             logout,
+            fnos_auth_status,
+            fnos_auth_start,
+            fnos_auth_exchange_code,
+            fnos_logout,
+            fnos_doctor,
+            set_active_nas,
             get_settings,
             save_settings,
             initialize_category,

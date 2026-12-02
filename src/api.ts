@@ -6,7 +6,10 @@ import type {
   CalendarTaskItem,
   CreateStickyInput,
   CreateTaskInput,
+  FnosAuthStatus,
+  FnosOAuthStart,
   NasDoctorReport,
+  NasVendor,
   NotificationRecord,
   OAuthStartInfo,
   OccurrenceView,
@@ -56,6 +59,11 @@ const AUTH_SKIP_EVENT_CMDS = new Set([
   "submit_oauth_code",
   "auth_status",
   "logout",
+  "fnos_auth_status",
+  "fnos_auth_start",
+  "fnos_auth_exchange_code",
+  "fnos_logout",
+  "fnos_doctor",
 ]);
 
 async function invoke<T>(cmd: string, args?: Parameters<typeof tauriInvoke>[1]): Promise<T> {
@@ -75,6 +83,14 @@ export const api = {
   startOAuthLogin: () => invoke<OAuthStartInfo>("start_oauth_login"),
   submitOAuthCode: (code: string) => invoke<AuthStatus>("submit_oauth_code", { code }),
   logout: () => invoke<void>("logout"),
+
+  fnosAuthStatus: () => invoke<FnosAuthStatus>("fnos_auth_status"),
+  fnosAuthStart: () => invoke<FnosOAuthStart>("fnos_auth_start"),
+  fnosAuthExchangeCode: (code: string) =>
+    invoke<FnosAuthStatus>("fnos_auth_exchange_code", { code }),
+  fnosLogout: () => invoke<void>("fnos_logout"),
+  fnosDoctor: () => invoke<NasDoctorReport>("fnos_doctor"),
+  setActiveNas: (vendor: NasVendor) => invoke<NasVendor>("set_active_nas", { vendor }),
 
   getSettings: () => invoke<AppSettings>("get_settings"),
   saveSettings: (settings: AppSettings) => invoke<void>("save_settings", { settings }),

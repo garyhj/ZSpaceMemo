@@ -61,6 +61,7 @@ import type {
   AuthStatus,
   CalendarTaskItem,
   CreateTaskInput,
+  NasVendor,
   Priority,
   Schedule,
   Task,
@@ -1108,6 +1109,19 @@ function MainWindow() {
     </div>
   );
 
+  const activeNas: NasVendor = settings?.active_nas === "fnos" ? "fnos" : "zspace";
+
+  async function handleSwitchNas(vendor: NasVendor) {
+    if (vendor === activeNas) return;
+    try {
+      const saved = await api.setActiveNas(vendor);
+      setSettings((cur) => (cur ? { ...cur, active_nas: saved } : cur));
+      showToast(saved === "fnos" ? "已切换至飞牛 fnOS" : "已切换至极空间 NAS");
+    } catch (e) {
+      showToast(`切换 NAS 失败：${String(e)}`);
+    }
+  }
+
   return (
     <div className="flex h-screen bg-slate-50">
       <ToolRail
@@ -1129,20 +1143,37 @@ function MainWindow() {
             />
           ) : workspace === "files" ? (
             <FileDropView
+              key={activeNas}
+              activeNas={activeNas}
+              onSwitchNas={handleSwitchNas}
               settings={settings}
               onSettingsChanged={(cfg) => setSettings(cfg)}
               onToast={(m) => showToast(m)}
             />
           ) : workspace === "nas" ? (
             <NasStatusView
+              key={activeNas}
+              activeNas={activeNas}
+              onSwitchNas={handleSwitchNas}
               settings={settings}
               onSettingsChanged={(cfg) => setSettings(cfg)}
               onToast={(m) => showToast(m)}
             />
           ) : workspace === "docker" ? (
-            <DockerBoardView onToast={(m) => showToast(m)} />
+            <DockerBoardView
+              key={activeNas}
+              activeNas={activeNas}
+              onSwitchNas={handleSwitchNas}
+              onToast={(m) => showToast(m)}
+            />
           ) : workspace === "downloader" ? (
-            <DownloaderView settings={settings} onToast={(m) => showToast(m)} />
+            <DownloaderView
+              key={activeNas}
+              activeNas={activeNas}
+              onSwitchNas={handleSwitchNas}
+              settings={settings}
+              onToast={(m) => showToast(m)}
+            />
           ) : workspace === "calendar" ? (
             <div className="flex min-w-0 flex-1">
               <MonthCalendarView

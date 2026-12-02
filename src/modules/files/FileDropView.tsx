@@ -22,7 +22,8 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
-import type { AppSettings } from "../../types";
+import { NasSwitcher } from "../../components/NasSwitcher";
+import type { AppSettings, NasVendor } from "../../types";
 import { formatBytes } from "../../utils/format";
 import {
   clearTransferJobs,
@@ -35,6 +36,8 @@ import {
 } from "./transferStore";
 
 interface Props {
+  activeNas: NasVendor;
+  onSwitchNas: (vendor: NasVendor) => void;
   settings: AppSettings | null;
   onSettingsChanged: (cfg: AppSettings) => void;
   onToast: (msg: string) => void;
@@ -136,7 +139,13 @@ function uniqueDownloadFilename(rawName: string, usedLower: Set<string>): string
   return candidate;
 }
 
-export function FileDropView({ settings, onSettingsChanged, onToast }: Props) {
+export function FileDropView({
+  activeNas,
+  onSwitchNas,
+  settings,
+  onSettingsChanged,
+  onToast,
+}: Props) {
   const [lockedDir, setLockedDir] = useState<string>("");
   const lockedDirRef = useRef<string>("");
   lockedDirRef.current = lockedDir;
@@ -191,6 +200,18 @@ export function FileDropView({ settings, onSettingsChanged, onToast }: Props) {
     setLoading(true);
     setSearchMode(false);
     try {
+      if (activeNas === "fnos") {
+        const preferred = settings?.fnos_drop_dir?.replace(/\/+$/, "") || "";
+        const target = preferred || "/";
+        const listRes = await api.nasFileList(target, 0, PAGE_SIZE);
+        const { entries: parsed, rawCount } = parseRawEntries(listRes, target === "/" ? "" : target);
+        setLockedDir(target);
+        setEntries(parsed);
+        setHasMore(rawCount >= PAGE_SIZE);
+        setSelectedPaths(new Set());
+        return;
+      }
+
       const res = await api.nasFileSpace();
       const spaces = extractSpaces(res);
       if (spaces.length === 0) {
@@ -456,7 +477,8 @@ export function FileDropView({ settings, onSettingsChanged, onToast }: Props) {
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-lg font-semibold tracking-tight text-slate-900">文件快传箱</h1>
-            {settings?.connection_mode === "lan" && (
+            <NasSwitcher activeNas={activeNas} onChange={onSwitchNas} />
+            {activeNas === "zspace" && settings?.connection_mode === "lan" && (
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
                 <Wifi className="h-2.5 w-2.5" />
                 LAN 直连
@@ -464,7 +486,9 @@ export function FileDropView({ settings, onSettingsChanged, onToast }: Props) {
             )}
           </div>
           <p className="text-[11px] text-slate-400">
-            专用中转目录，固定收发于极空间「个人空间 / 我的文件/downloads」（支持拖拽文件与文件夹）
+            {activeNas === "fnos"
+              ? "飞牛 fnOS 文件浏览与快传（可在「设置 → 飞牛 fnOS」配置默认 /vol1/... 目录，支持拖拽上传）"
+              : "专用中转目录，固定收发于极空间「个人空间 / 我的文件/downloads」（支持拖拽文件与文件夹）"}
           </p>
         </div>
 

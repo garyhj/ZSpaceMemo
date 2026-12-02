@@ -17,9 +17,12 @@ import {
 import { useEffect, useState } from "react";
 import { api } from "../../api";
 import { ModalDialog } from "../../components/Modal";
-import type { AppSettings, SystemOverview } from "../../types";
+import { NasSwitcher } from "../../components/NasSwitcher";
+import type { AppSettings, NasVendor, SystemOverview } from "../../types";
 
 interface Props {
+  activeNas: NasVendor;
+  onSwitchNas: (vendor: NasVendor) => void;
   settings: AppSettings | null;
   onSettingsChanged: (cfg: AppSettings) => void;
   onToast: (msg: string) => void;
@@ -192,7 +195,13 @@ function fmtMemSize(val: number | null, scaleHint?: number | null): string {
   return `${bytes.toFixed(1)} ${units[i]}`;
 }
 
-export function NasStatusView({ settings, onSettingsChanged, onToast }: Props) {
+export function NasStatusView({
+  activeNas,
+  onSwitchNas,
+  settings,
+  onSettingsChanged,
+  onToast,
+}: Props) {
   const [overview, setOverview] = useState<SystemOverview | null>(null);
   const [events, setEvents] = useState<EventRow[]>([]);
   const [eventFilter, setEventFilter] = useState<"notify" | "log" | "">("notify");
@@ -586,7 +595,10 @@ export function NasStatusView({ settings, onSettingsChanged, onToast }: Props) {
     <div className="flex min-w-0 flex-1 flex-col bg-white">
       <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 px-5 py-3">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight text-slate-900">NAS 状态与消息</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-lg font-semibold tracking-tight text-slate-900">NAS 状态与消息</h1>
+            <NasSwitcher activeNas={activeNas} onChange={onSwitchNas} />
+          </div>
           <p className="text-[11px] text-slate-400">
             设备：{deviceName}
             {sysVersion !== "-"

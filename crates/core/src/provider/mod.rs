@@ -1,3 +1,4 @@
+pub mod fnos_cli;
 pub mod mock;
 pub mod official_cli;
 

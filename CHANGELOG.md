@@ -2,6 +2,19 @@
 
 All notable changes to **ZSpace Kit（极空工具箱）** (repository `ZSpaceMemo`) are documented in this file.
 
+## [0.8.5] - 2026-12-02
+
+### Added
+- **飞牛 fnOS 双 NAS 接入**：
+  - 集成官方 `fnos-cli` v0.5.1 sidecar（CI 自动下载并校验 SHA-256），支持与极空间双设备并存互不干扰；
+  - 设置页新增「飞牛 fnOS」连接面板：支持局域网 IP 与飞牛 Connect 域名、Profile 配置、两段式 OAuth2 PKCE 浏览器授权登录与连接诊断，默认使用文件凭据存储避免覆盖更新掉登录；
+  - 文件快传箱、NAS 状态与消息、Docker 看板、NAS 下载器顶部统一提供「极空间 / 飞牛 fnOS」一键切换器，完整打通文件浏览上传、系统/存储/SMART 监控、Docker 容器与 Compose 管理及下载器控制。
+- **Docker Compose 项目详情下钻**：点击 Compose 项目卡片可打开项目详情弹窗，查看该项目下所有关联容器并直接执行单容器启停、重启与日志查看。
+
+### Fixed
+- **NAS 下载器接口参数修正**：修复 `download control` 使用无效动作名导致的 `E_PARAM` 报错，修正为 `details` 与 `directories`，并为启停/删除动作增加 `download control` 回退及驼峰字段兼容。
+- **Docker Compose 驼峰字段解析**：修复极空间返回 `projectName` / `filePath` 时项目全部显示为「未命名项目」的问题。
+
 ## [0.8.4] - 2026-11-30
 
 ### Added

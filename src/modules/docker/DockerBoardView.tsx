@@ -3,6 +3,8 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { ModalDialog } from "../../components/Modal";
+import { NasSwitcher } from "../../components/NasSwitcher";
+import type { NasVendor } from "../../types";
 import {
   cleanDockerLogs,
   matchComposeContainers,
@@ -14,6 +16,8 @@ import {
 import { formatBytes } from "../../utils/format";
 
 interface Props {
+  activeNas: NasVendor;
+  onSwitchNas: (vendor: NasVendor) => void;
   onToast: (msg: string) => void;
 }
 
@@ -63,7 +67,7 @@ function parseImages(data: Record<string, unknown>): ImageItem[] {
   });
 }
 
-export function DockerBoardView({ onToast }: Props) {
+export function DockerBoardView({ activeNas, onSwitchNas, onToast }: Props) {
   const [tab, setTab] = useState<"containers" | "images" | "compose">("containers");
   const [containers, setContainers] = useState<ContainerItem[]>([]);
   const [images, setImages] = useState<ImageItem[]>([]);
@@ -260,7 +264,10 @@ export function DockerBoardView({ onToast }: Props) {
     <div className="flex min-w-0 flex-1 flex-col bg-white">
       <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 px-5 py-3">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight text-slate-900">Docker 看板</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-lg font-semibold tracking-tight text-slate-900">Docker 看板</h1>
+            <NasSwitcher activeNas={activeNas} onChange={onSwitchNas} />
+          </div>
           <p className="text-[11px] text-slate-400">
             {tab === "containers"
               ? `共 ${containers.length} 个容器 · ${runningCount} 个运行中`

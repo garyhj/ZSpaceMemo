@@ -150,6 +150,25 @@ export interface OAuthStartInfo {
 
 export type ConnectionMode = "auto" | "cloud" | "lan";
 export type CredentialStorePolicy = "file" | "auto" | "keyring";
+export type NasVendor = "zspace" | "fnos";
+export type FnosScheme = "auto" | "http" | "https";
+
+export interface FnosOAuthStart {
+  authorization_url: string;
+  authorization_pending: boolean;
+  expires_in: number;
+}
+
+export interface FnosAuthStatus {
+  logged_in: boolean;
+  profile: string;
+  host?: string | null;
+  port: number;
+  scheme: string;
+  device_name?: string | null;
+  trim_version?: string | null;
+  error?: string | null;
+}
 
 export interface AppSettings {
   todo_category_name: string;
@@ -173,6 +192,14 @@ export interface AppSettings {
   cli_timeout_secs: number;
   global_shortcut?: string;
   credential_store?: CredentialStorePolicy;
+  active_nas?: NasVendor;
+  fnos_profile?: string;
+  fnos_host?: string | null;
+  fnos_port?: number;
+  fnos_scheme?: FnosScheme;
+  fnos_allow_insecure_http?: boolean;
+  fnos_tls_insecure?: boolean;
+  fnos_drop_dir?: string | null;
 }
 
 export interface NasDoctorReport {

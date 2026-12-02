@@ -6,6 +6,7 @@ use tauri::tray::TrayIcon;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 use tauri_plugin_notification::PermissionState;
 use zspace_memo_core::models::TaskSort;
+use zspace_memo_core::provider::fnos_cli::FnosCliProvider;
 use zspace_memo_core::provider::official_cli::OfficialCliNotebookProvider;
 use zspace_memo_core::service::TaskService;
 use zspace_memo_core::sticky::StickyService;
@@ -61,6 +62,7 @@ pub(crate) struct FloatingDockState {
 
 pub(crate) struct AppState {
     pub(crate) provider: Arc<OfficialCliNotebookProvider>,
+    pub(crate) fnos: Arc<FnosCliProvider>,
     pub(crate) service: Arc<TaskService<OfficialCliNotebookProvider>>,
     pub(crate) sticky: Arc<StickyService<OfficialCliNotebookProvider>>,
     pub(crate) toolbox: Arc<ToolboxService>,

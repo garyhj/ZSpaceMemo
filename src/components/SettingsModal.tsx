@@ -7,6 +7,7 @@ import { usePrefs } from "../utils/prefs";
 import type { ReleaseUpdateInfo, UpdateProgressEvent } from "../utils/updater";
 import { ModalDialog } from "./Modal";
 import { ConnectionTab } from "./settings/ConnectionTab";
+import { FnosConnectionTab } from "./settings/FnosConnectionTab";
 import { GeneralTab } from "./settings/GeneralTab";
 import { ShortcutsTab } from "./settings/ShortcutsTab";
 import { DEFAULT_GLOBAL_SHORTCUT, Segmented } from "./settings/shared";
@@ -39,7 +40,7 @@ export function SettingsModal({
   onSettingsChanged,
 }: Props) {
   const prefs = usePrefs();
-  const [tab, setTab] = useState<"general" | "connection" | "shortcuts">(
+  const [tab, setTab] = useState<"general" | "connection" | "fnos" | "shortcuts">(
     updateInfo?.has_update ? "connection" : "general"
   );
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -47,7 +48,7 @@ export function SettingsModal({
   const settingsRef = useRef<AppSettings | null>(null);
   const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const [notifPerm, setNotifPerm] = useState<"granted" | "denied" | "prompt" | "unknown">("unknown");
-  const [appVersion, setAppVersion] = useState("0.8.4");
+  const [appVersion, setAppVersion] = useState("0.8.5");
   const [localUpdate, setLocalUpdate] = useState<ReleaseUpdateInfo | null>(updateInfo ?? null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
 
@@ -301,10 +302,11 @@ export function SettingsModal({
             value={tab}
             options={[
               ["general", "常规"],
-              ["connection", localUpdate?.has_update ? "连接与更新 ●" : "连接与更新"],
+              ["connection", localUpdate?.has_update ? "极空间与更新 ●" : "极空间与更新"],
+              ["fnos", "飞牛 fnOS"],
               ["shortcuts", "快捷键"],
             ]}
-            onChange={(v) => setTab(v as "general" | "connection" | "shortcuts")}
+            onChange={(v) => setTab(v as "general" | "connection" | "fnos" | "shortcuts")}
           />
         </div>
         <button
@@ -328,6 +330,13 @@ export function SettingsModal({
             setShortcutDraft={setShortcutDraft}
             recordingShortcut={recordingShortcut}
             setRecordingShortcut={setRecordingShortcut}
+            busy={busy}
+            setMsg={setMsg}
+            saveSettingsPatch={saveSettingsPatch}
+          />
+        ) : tab === "fnos" ? (
+          <FnosConnectionTab
+            settings={settings}
             busy={busy}
             setMsg={setMsg}
             saveSettingsPatch={saveSettingsPatch}
