@@ -502,6 +502,177 @@ impl ToolboxService {
         ))
     }
 
+    async fn scan_remote_tree(
+        &self,
+        vendor: NasVendor,
+        root_dir: &str,
+        max_depth: u8,
+    ) -> AppResult<(Vec<crate::backup_audit::ScannedFileEntry>, bool)> {
+        const MAX_ENTRIES: usize = 2000;
+        let clean_root = root_dir.trim().trim_end_matches('/');
+        if clean_root.is_empty() {
+            return Err(AppError::Validation("扫描目录不能为空".into()));
+        }
+        let max_d = max_depth.clamp(1, 6);
+        let mut out = Vec::new();
+        let mut truncated = false;
+        let mut queue = std::collections::VecDeque::new();
+        queue.push_back((clean_root.to_string(), String::new(), 0u8));
+
+        while let Some((cur_abs, cur_rel, depth)) = queue.pop_front() {
+            let val = if vendor == NasVendor::Fnos {
+                self.fnos
+                    .run_cli(&["file", "ls", &cur_abs], Some(30))
+                    .await?
+            } else {
+                let params = serde_json::to_string(&json!({
+                    "path": cur_abs,
+                    "start": 0,
+                    "num": 500,
+                    "sortby": "name",
+                    "order": "asc"
+                }))?;
+                self.provider
+                    .run_cli(&["file", "list", "--params", &params], None)
+                    .await?
+            };
+
+            let arr = extract_array(&val, &["list", "files", "items", "data", "rows"]);
+            for item in arr {
+                let Some(name) = pick_str(item, &["name", "file_name", "filename"]) else {
+                    continue;
+                };
+                if should_ignore_junk_name(&name) {
+                    continue;
+                }
+                let is_dir = is_nas_entry_dir(item);
+                let size = item
+                    .get("size")
+                    .or_else(|| item.get("file_size"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let rel_path = if cur_rel.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{cur_rel}/{name}")
+                };
+                let child_abs = pick_str(item, &["path", "file_path", "full_path"])
+                    .unwrap_or_else(|| format!("{cur_abs}/{name}"));
+
+                if out.len() >= MAX_ENTRIES {
+                    truncated = true;
+                    break;
+                }
+                out.push(crate::backup_audit::ScannedFileEntry {
+                    rel_path: rel_path.clone(),
+                    is_dir,
+                    size,
+                });
+                if is_dir && depth + 1 < max_d {
+                    queue.push_back((child_abs, rel_path, depth + 1));
+                }
+            }
+            if truncated {
+                break;
+            }
+        }
+        Ok((out, truncated))
+    }
+
+    /// Read-only comparison of configured ZSpace <-> fnOS directory pairs.
+    pub async fn run_backup_audit(
+        &self,
+        pairs_override: Option<Vec<crate::storage::BackupAuditPair>>,
+    ) -> AppResult<crate::backup_audit::BackupAuditReport> {
+        let pairs = match pairs_override {
+            Some(p) if !p.is_empty() => p,
+            _ => self.storage.load_settings()?.backup_audit_pairs,
+        };
+        let mut results = Vec::with_capacity(pairs.len());
+        for pair in &pairs {
+            let (zs_res, fn_res) = tokio::join!(
+                self.scan_remote_tree(NasVendor::ZSpace, &pair.zspace_dir, pair.max_depth),
+                self.scan_remote_tree(NasVendor::Fnos, &pair.fnos_dir, pair.max_depth),
+            );
+            match (zs_res, fn_res) {
+                (Ok((zs, t1)), Ok((fnos, t2))) => {
+                    results.push(crate::backup_audit::diff_scanned_trees(
+                        pair,
+                        &zs,
+                        &fnos,
+                        t1 || t2,
+                        None,
+                    ));
+                }
+                (Err(e1), Err(e2)) => {
+                    results.push(crate::backup_audit::diff_scanned_trees(
+                        pair,
+                        &[],
+                        &[],
+                        false,
+                        Some(format!("极空间失败: {e1}；飞牛失败: {e2}")),
+                    ));
+                }
+                (Err(e), Ok(_)) => {
+                    results.push(crate::backup_audit::diff_scanned_trees(
+                        pair,
+                        &[],
+                        &[],
+                        false,
+                        Some(format!("极空间目录扫描失败: {e}")),
+                    ));
+                }
+                (Ok(_), Err(e)) => {
+                    results.push(crate::backup_audit::diff_scanned_trees(
+                        pair,
+                        &[],
+                        &[],
+                        false,
+                        Some(format!("飞牛目录扫描失败: {e}")),
+                    ));
+                }
+            }
+        }
+        Ok(crate::backup_audit::finalize_backup_audit(results))
+    }
+
+    /// Concurrently search files on both ZSpace and fnOS without changing `active_nas`.
+    pub async fn unified_search_files(&self, name: &str) -> AppResult<Value> {
+        let kw = name.trim();
+        if kw.is_empty() {
+            return Ok(json!({ "zspace": null, "fnos": null }));
+        }
+        let cfg = self.storage.load_settings().unwrap_or_default();
+        let fnos_configured = cfg
+            .fnos_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some();
+
+        let p_zs = serde_json::to_string(&json!({
+            "name": kw,
+            "start": 0,
+            "num": 50
+        }))?;
+        let a_zs = ["search", "files", "--params", p_zs.as_str()];
+        let zs_fut = self.provider.run_cli(&a_zs, None);
+        let fn_fut = async {
+            if !fnos_configured {
+                return Err(AppError::Validation("飞牛 fnOS 尚未配置".into()));
+            }
+            self.fnos.run_cli(&["file", "search", kw], Some(25)).await
+        };
+
+        let (zs_res, fn_res) = tokio::join!(zs_fut, fn_fut);
+        Ok(json!({
+            "zspace": zs_res.as_ref().ok(),
+            "zspace_error": zs_res.err().map(|e| e.to_string()),
+            "fnos": fn_res.as_ref().ok(),
+            "fnos_error": if fnos_configured { fn_res.err().map(|e| e.to_string()) } else { None },
+        }))
+    }
+
     // --- File Drop & Search ---
 
     pub async fn file_space(&self) -> AppResult<Value> {

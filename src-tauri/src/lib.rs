@@ -21,6 +21,7 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
 use window_dock::*;
+use zspace_memo_core::backup_audit::BackupAuditReport;
 use zspace_memo_core::models::{
     CalendarTaskItem, CreateTaskInput, OccurrenceActionStatus, OccurrenceView, RepeatRule, Task,
     TaskSort, TaskView, UpdateTaskInput,
@@ -36,7 +37,9 @@ use zspace_memo_core::provider::{AuthStatus, NotebookProvider};
 use zspace_memo_core::recurrence::{describe_rule_zh, generate_occurrences};
 use zspace_memo_core::service::{SyncSummary, TaskService};
 use zspace_memo_core::sticky::{CreateStickyInput, StickyNote, StickyService, UpdateStickyInput};
-use zspace_memo_core::storage::{AppSettings, AuditLogEntry, LocalStorage, NotificationRecord};
+use zspace_memo_core::storage::{
+    AppSettings, AuditLogEntry, BackupAuditPair, LocalStorage, NotificationRecord,
+};
 use zspace_memo_core::toolbox::{NasVendor, SystemOverview, ToolboxService, UploadBatchSummary};
 
 #[tauri::command]
@@ -103,6 +106,22 @@ fn set_active_nas(state: State<'_, AppState>, vendor: String) -> Result<String, 
 #[tauri::command]
 async fn nas_dual_patrol(state: State<'_, AppState>) -> Result<DualNasPatrolReport, String> {
     state.toolbox.run_dual_nas_patrol().await.map_err(map_err)
+}
+
+#[tauri::command]
+async fn nas_backup_audit(
+    state: State<'_, AppState>,
+    pairs: Option<Vec<BackupAuditPair>>,
+) -> Result<BackupAuditReport, String> {
+    state.toolbox.run_backup_audit(pairs).await.map_err(map_err)
+}
+
+#[tauri::command]
+async fn nas_unified_search_files(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<Value, String> {
+    state.toolbox.unified_search_files(&name).await.map_err(map_err)
 }
 
 #[tauri::command]
@@ -1639,6 +1658,8 @@ pub fn run() {
             fnos_doctor,
             set_active_nas,
             nas_dual_patrol,
+            nas_backup_audit,
+            nas_unified_search_files,
             list_audit_logs,
             clear_audit_logs,
             get_settings,

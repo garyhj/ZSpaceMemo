@@ -8,6 +8,20 @@ use std::path::Path;
 use std::sync::Mutex;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BackupAuditPair {
+    pub id: String,
+    pub name: String,
+    pub zspace_dir: String,
+    pub fnos_dir: String,
+    #[serde(default = "default_audit_max_depth")]
+    pub max_depth: u8,
+}
+
+fn default_audit_max_depth() -> u8 {
+    3
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppSettings {
     pub todo_category_name: String,
     pub todo_category_id: Option<i64>,
@@ -70,6 +84,8 @@ pub struct AppSettings {
     pub patrol_storage_warn_pct: u8,
     #[serde(default = "default_patrol_min_free_gb")]
     pub patrol_min_free_gb: u32,
+    #[serde(default)]
+    pub backup_audit_pairs: Vec<BackupAuditPair>,
 }
 
 fn default_true() -> bool {
@@ -285,6 +301,25 @@ impl AppSettings {
         next.patrol_interval_hours = next.patrol_interval_hours.clamp(1, 168);
         next.patrol_storage_warn_pct = next.patrol_storage_warn_pct.clamp(50, 99);
         next.patrol_min_free_gb = next.patrol_min_free_gb.min(100_000);
+        next.backup_audit_pairs = next
+            .backup_audit_pairs
+            .into_iter()
+            .filter_map(|mut p| {
+                p.id = p.id.trim().to_string();
+                p.name = p.name.trim().to_string();
+                p.zspace_dir = p.zspace_dir.trim().trim_end_matches('/').to_string();
+                p.fnos_dir = p.fnos_dir.trim().trim_end_matches('/').to_string();
+                p.max_depth = p.max_depth.clamp(1, 6);
+                if p.zspace_dir.is_empty() || p.fnos_dir.is_empty() {
+                    return None;
+                }
+                if p.name.is_empty() {
+                    p.name = p.zspace_dir.clone();
+                }
+                Some(p)
+            })
+            .take(30)
+            .collect();
 
         Ok(next)
     }
@@ -328,6 +363,7 @@ impl Default for AppSettings {
             patrol_interval_hours: default_patrol_interval_hours(),
             patrol_storage_warn_pct: default_patrol_storage_warn_pct(),
             patrol_min_free_gb: default_patrol_min_free_gb(),
+            backup_audit_pairs: Vec::new(),
         }
     }
 }

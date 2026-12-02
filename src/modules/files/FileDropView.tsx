@@ -49,6 +49,7 @@ interface NasEntry {
   isDir: boolean;
   size: number;
   mtime: string;
+  source?: "zspace" | "fnos";
 }
 
 const PAGE_SIZE = 100;
@@ -158,6 +159,7 @@ export function FileDropView({
 
   const [query, setQuery] = useState("");
   const [searchMode, setSearchMode] = useState(false);
+  const [dualSearch, setDualSearch] = useState(false);
   const [loading, setLoading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const { jobs, batchStatus } = useTransferStore();
@@ -450,15 +452,32 @@ export function FileDropView({
       if (lockedDir) void loadDir(lockedDir);
       return;
     }
-    if (!lockedDir) return;
+    if (!dualSearch && !lockedDir) return;
     setLoading(true);
     setSearchMode(true);
     setHasMore(false);
     try {
-      const res = await api.nasSearchFiles(q, lockedDir);
-      const { entries: parsed } = parseRawEntries(res, lockedDir);
-      setEntries(parsed);
-      setSelectedPaths(new Set());
+      if (dualSearch) {
+        const res = await api.nasUnifiedSearchFiles(q);
+        const zs = res.zspace
+          ? parseRawEntries(res.zspace, "").entries.map((e) => ({ ...e, source: "zspace" as const }))
+          : [];
+        const fn = res.fnos
+          ? parseRawEntries(res.fnos, "").entries.map((e) => ({ ...e, source: "fnos" as const }))
+          : [];
+        setEntries([...zs, ...fn]);
+        setSelectedPaths(new Set());
+        if (res.zspace_error && res.fnos_error) {
+          onToast(`双机搜索异常：${res.zspace_error}`);
+        } else if (res.fnos_error) {
+          onToast(`极空间命中 ${zs.length} 项；飞牛搜索提示：${res.fnos_error}`);
+        }
+      } else {
+        const res = await api.nasSearchFiles(q, lockedDir);
+        const { entries: parsed } = parseRawEntries(res, lockedDir);
+        setEntries(parsed);
+        setSelectedPaths(new Set());
+      }
     } catch (e) {
       onToast(`搜索失败：${String(e)}`);
     } finally {
@@ -499,8 +518,8 @@ export function FileDropView({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && void handleSearch()}
-              placeholder="搜索 downloads 内文件，回车"
-              className="w-44 bg-transparent text-xs outline-none placeholder:text-slate-400"
+              placeholder={dualSearch ? "双机联合搜索，回车" : "搜索目录内文件，回车"}
+              className="w-40 bg-transparent text-xs outline-none placeholder:text-slate-400"
             />
             {query && (
               <button
@@ -515,6 +534,19 @@ export function FileDropView({
               </button>
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setDualSearch((v) => !v)}
+            title="开启后回车搜索将同时检索极空间与飞牛 fnOS"
+            className={`rounded-lg border px-2.5 py-1.5 text-xs transition ${
+              dualSearch
+                ? "border-indigo-300 bg-indigo-50 font-medium text-indigo-700"
+                : "border-slate-200 text-slate-600 hover:bg-slate-50"
+            }`}
+          >
+            双机搜索
+          </button>
 
           <button
             type="button"
@@ -740,6 +772,17 @@ export function FileDropView({
                       entry.isDir ? "font-medium text-slate-800" : "text-slate-700"
                     }`}
                   >
+                    {entry.source && (
+                      <span
+                        className={`mr-1.5 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                          entry.source === "fnos"
+                            ? "bg-indigo-50 text-indigo-700"
+                            : "bg-blue-50 text-blue-700"
+                        }`}
+                      >
+                        {entry.source === "fnos" ? "飞牛" : "极空间"}
+                      </span>
+                    )}
                     {entry.name}
                     {entry.isDir && (
                       <span className="ml-2 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">

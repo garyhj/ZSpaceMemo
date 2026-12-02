@@ -206,6 +206,58 @@ export interface AppSettings {
   patrol_interval_hours?: number;
   patrol_storage_warn_pct?: number;
   patrol_min_free_gb?: number;
+  backup_audit_pairs?: BackupAuditPair[];
+}
+
+export interface BackupAuditPair {
+  id: string;
+  name: string;
+  zspace_dir: string;
+  fnos_dir: string;
+  max_depth: number;
+}
+
+export interface BackupDiffItem {
+  rel_path: string;
+  kind: "missing_on_backup" | "size_mismatch" | "extra_on_backup" | string;
+  is_dir: boolean;
+  zspace_size?: number | null;
+  fnos_size?: number | null;
+}
+
+export interface BackupPairAuditResult {
+  pair_id: string;
+  name: string;
+  zspace_dir: string;
+  fnos_dir: string;
+  zspace_count: number;
+  fnos_count: number;
+  matched_count: number;
+  missing_count: number;
+  mismatch_count: number;
+  extra_count: number;
+  missing_bytes: number;
+  truncated: boolean;
+  error?: string | null;
+  diffs: BackupDiffItem[];
+}
+
+export interface BackupAuditReport {
+  generated_at_utc: string;
+  total_pairs: number;
+  total_missing: number;
+  total_mismatch: number;
+  total_extra: number;
+  total_missing_bytes: number;
+  pairs: BackupPairAuditResult[];
+  markdown: string;
+}
+
+export interface UnifiedSearchResult {
+  zspace: Record<string, unknown> | null;
+  zspace_error?: string | null;
+  fnos: Record<string, unknown> | null;
+  fnos_error?: string | null;
 }
 
 export interface AuditLogEntry {

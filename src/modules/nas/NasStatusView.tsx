@@ -20,6 +20,7 @@ import { ModalDialog } from "../../components/Modal";
 import { NasSwitcher } from "../../components/NasSwitcher";
 import type { AppSettings, NasVendor, SystemOverview } from "../../types";
 import { AuditLogPanel } from "./AuditLogPanel";
+import { BackupAuditPanel } from "./BackupAuditPanel";
 import { DualPatrolPanel } from "./DualPatrolPanel";
 
 interface Props {
@@ -204,7 +205,7 @@ export function NasStatusView({
   onSettingsChanged,
   onToast,
 }: Props) {
-  const [viewMode, setViewMode] = useState<"single" | "patrol" | "audit">("single");
+  const [viewMode, setViewMode] = useState<"single" | "patrol" | "backup" | "audit">("single");
   const [overview, setOverview] = useState<SystemOverview | null>(null);
   const [events, setEvents] = useState<EventRow[]>([]);
   const [eventFilter, setEventFilter] = useState<"notify" | "log" | "">("notify");
@@ -605,6 +606,7 @@ export function NasStatusView({
                 [
                   ["single", "单机详情"],
                   ["patrol", "双机联合巡检"],
+                  ["backup", "备份审计"],
                   ["audit", "审计日志"],
                 ] as const
               ).map(([k, lbl]) => (
@@ -625,6 +627,8 @@ export function NasStatusView({
           <p className="text-[11px] text-slate-400">
             {viewMode === "patrol"
               ? "并发巡检极空间与飞牛 fnOS 在线状态、存储水位、SMART 健康与容器存活"
+              : viewMode === "backup"
+              ? "极空间主目录与飞牛异地备份目录只读差异比对（零写入风险）"
               : viewMode === "audit"
               ? "记录所有跨 NAS 写操作与只读安全护栏拦截记录（本地 SQLite 持久化）"
               : `设备：${deviceName}${
@@ -662,6 +666,12 @@ export function NasStatusView({
       <div className="flex-1 overscroll-contain overflow-y-auto bg-slate-50/50 p-5 space-y-5">
         {viewMode === "patrol" ? (
           <DualPatrolPanel onToast={onToast} />
+        ) : viewMode === "backup" ? (
+          <BackupAuditPanel
+            settings={settings}
+            onSettingsChanged={onSettingsChanged}
+            onToast={onToast}
+          />
         ) : viewMode === "audit" ? (
           <AuditLogPanel onToast={onToast} />
         ) : (

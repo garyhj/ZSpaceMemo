@@ -4,6 +4,8 @@ import type {
   AppSettings,
   AuditLogEntry,
   AuthStatus,
+  BackupAuditPair,
+  BackupAuditReport,
   CalendarTaskItem,
   CreateStickyInput,
   CreateTaskInput,
@@ -22,6 +24,7 @@ import type {
   Task,
   TaskSort,
   TaskView,
+  UnifiedSearchResult,
   UpdateStickyInput,
   UpdateTaskInput,
   UploadBatchSummary,
@@ -67,6 +70,8 @@ const AUTH_SKIP_EVENT_CMDS = new Set([
   "fnos_logout",
   "fnos_doctor",
   "nas_dual_patrol",
+  "nas_backup_audit",
+  "nas_unified_search_files",
 ]);
 
 async function invoke<T>(cmd: string, args?: Parameters<typeof tauriInvoke>[1]): Promise<T> {
@@ -95,6 +100,10 @@ export const api = {
   fnosDoctor: () => invoke<NasDoctorReport>("fnos_doctor"),
   setActiveNas: (vendor: NasVendor) => invoke<NasVendor>("set_active_nas", { vendor }),
   nasDualPatrol: () => invoke<DualNasPatrolReport>("nas_dual_patrol"),
+  nasBackupAudit: (pairs?: BackupAuditPair[]) =>
+    invoke<BackupAuditReport>("nas_backup_audit", { pairs: pairs ?? null }),
+  nasUnifiedSearchFiles: (name: string) =>
+    invoke<UnifiedSearchResult>("nas_unified_search_files", { name }),
   listAuditLogs: (limit = 100, vendor?: string | null) =>
     invoke<AuditLogEntry[]>("list_audit_logs", { limit, vendor: vendor || null }),
   clearAuditLogs: () => invoke<number>("clear_audit_logs"),
