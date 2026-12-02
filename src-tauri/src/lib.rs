@@ -22,6 +22,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
 use window_dock::*;
 use zspace_memo_core::backup_audit::BackupAuditReport;
+use zspace_memo_core::file_audit::{DuplicateScanReport, MediaAuditReport};
 use zspace_memo_core::models::{
     CalendarTaskItem, CreateTaskInput, OccurrenceActionStatus, OccurrenceView, RepeatRule, Task,
     TaskSort, TaskView, UpdateTaskInput,
@@ -122,6 +123,84 @@ async fn nas_unified_search_files(
     name: String,
 ) -> Result<Value, String> {
     state.toolbox.unified_search_files(&name).await.map_err(map_err)
+}
+
+#[tauri::command]
+async fn nas_media_audit(
+    state: State<'_, AppState>,
+    vendor: String,
+    root_dir: String,
+    max_depth: Option<u8>,
+) -> Result<MediaAuditReport, String> {
+    state
+        .toolbox
+        .run_media_audit(&vendor, &root_dir, max_depth.unwrap_or(4))
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+async fn nas_duplicate_scan(
+    state: State<'_, AppState>,
+    vendor: String,
+    root_dir: String,
+    max_depth: Option<u8>,
+    min_size_mb: Option<u32>,
+) -> Result<DuplicateScanReport, String> {
+    state
+        .toolbox
+        .run_duplicate_scan(
+            &vendor,
+            &root_dir,
+            max_depth.unwrap_or(4),
+            min_size_mb.unwrap_or(10),
+        )
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+async fn fnos_photos_search(
+    state: State<'_, AppState>,
+    keyword: String,
+    limit: Option<u32>,
+) -> Result<Value, String> {
+    state
+        .toolbox
+        .fnos_photos_search(&keyword, limit.unwrap_or(30))
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+async fn fnos_app_list(state: State<'_, AppState>) -> Result<Value, String> {
+    state.toolbox.fnos_app_list().await.map_err(map_err)
+}
+
+#[tauri::command]
+async fn fnos_app_action(
+    state: State<'_, AppState>,
+    action: String,
+    app_name: String,
+) -> Result<Value, String> {
+    state
+        .toolbox
+        .fnos_app_action(&action, &app_name)
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+async fn fnos_logger_list(
+    state: State<'_, AppState>,
+    page: Option<u32>,
+    page_size: Option<u32>,
+) -> Result<Value, String> {
+    state
+        .toolbox
+        .fnos_logger_list(page.unwrap_or(1), page_size.unwrap_or(50))
+        .await
+        .map_err(map_err)
 }
 
 #[tauri::command]
@@ -1660,6 +1739,12 @@ pub fn run() {
             nas_dual_patrol,
             nas_backup_audit,
             nas_unified_search_files,
+            nas_media_audit,
+            nas_duplicate_scan,
+            fnos_photos_search,
+            fnos_app_list,
+            fnos_app_action,
+            fnos_logger_list,
             list_audit_logs,
             clear_audit_logs,
             get_settings,

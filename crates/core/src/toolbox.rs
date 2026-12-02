@@ -673,6 +673,110 @@ impl ToolboxService {
         }))
     }
 
+    pub async fn run_media_audit(
+        &self,
+        vendor: &str,
+        root_dir: &str,
+        max_depth: u8,
+    ) -> AppResult<crate::file_audit::MediaAuditReport> {
+        let v = NasVendor::parse(vendor);
+        let (entries, truncated) = self.scan_remote_tree(v, root_dir, max_depth).await?;
+        Ok(crate::file_audit::analyze_media_library(
+            v.as_str(),
+            root_dir.trim(),
+            &entries,
+            truncated,
+        ))
+    }
+
+    pub async fn run_duplicate_scan(
+        &self,
+        vendor: &str,
+        root_dir: &str,
+        max_depth: u8,
+        min_size_mb: u32,
+    ) -> AppResult<crate::file_audit::DuplicateScanReport> {
+        let v = NasVendor::parse(vendor);
+        let (entries, truncated) = self.scan_remote_tree(v, root_dir, max_depth).await?;
+        Ok(crate::file_audit::analyze_duplicates(
+            v.as_str(),
+            root_dir.trim(),
+            &entries,
+            min_size_mb,
+            truncated,
+        ))
+    }
+
+    // --- fnOS Extended Modules (Photos / App Center / System Logger) ---
+
+    pub async fn fnos_photos_search(&self, keyword: &str, limit: u32) -> AppResult<Value> {
+        let kw = keyword.trim();
+        if kw.is_empty() {
+            return self.fnos.run_cli(&["photos", "folders"], Some(20)).await;
+        }
+        let lim = limit.clamp(1, 100).to_string();
+        self.fnos
+            .run_cli(&["photos", "search", kw, "--limit", &lim], Some(25))
+            .await
+    }
+
+    pub async fn fnos_app_list(&self) -> AppResult<Value> {
+        self.fnos.run_cli(&["app", "list"], Some(25)).await
+    }
+
+    pub async fn fnos_app_action(&self, action: &str, app_name: &str) -> AppResult<Value> {
+        if !matches!(action, "start" | "stop") {
+            return Err(AppError::Validation(format!(
+                "不支持的飞牛应用操作: {action}（仅支持 start / stop）"
+            )));
+        }
+        let clean = app_name.trim();
+        if clean.is_empty() {
+            return Err(AppError::Validation("应用名称不能为空".into()));
+        }
+        if self.is_read_only(NasVendor::Fnos) {
+            let msg = format!(
+                "飞牛 fnOS 已开启「只读巡检模式」，已拦截应用操作（app.{action} {clean}）。"
+            );
+            let _ = self.storage.insert_audit_log(
+                "fnos",
+                "app",
+                action,
+                clean,
+                "blocked",
+                0,
+                Some(&msg),
+            );
+            return Err(AppError::Validation(msg));
+        }
+        let started = std::time::Instant::now();
+        let res = self
+            .fnos
+            .run_cli(&["app", action, clean, "--yes"], Some(60))
+            .await;
+        self.record_audit(NasVendor::Fnos, "app", action, clean, started, res)
+    }
+
+    pub async fn fnos_logger_list(&self, page: u32, page_size: u32) -> AppResult<Value> {
+        let p = page.max(1).to_string();
+        let ps = page_size.clamp(10, 100).to_string();
+        self.fnos
+            .run_cli(
+                &[
+                    "logger",
+                    "list",
+                    "--page",
+                    &p,
+                    "--page-size",
+                    &ps,
+                    "--locale",
+                    "zh-CN",
+                ],
+                Some(25),
+            )
+            .await
+    }
+
     // --- File Drop & Search ---
 
     pub async fn file_space(&self) -> AppResult<Value> {

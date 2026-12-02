@@ -22,6 +22,8 @@ import type { AppSettings, NasVendor, SystemOverview } from "../../types";
 import { AuditLogPanel } from "./AuditLogPanel";
 import { BackupAuditPanel } from "./BackupAuditPanel";
 import { DualPatrolPanel } from "./DualPatrolPanel";
+import { FnosExtrasPanel } from "./FnosExtrasPanel";
+import { MediaDupAuditPanel } from "./MediaDupAuditPanel";
 
 interface Props {
   activeNas: NasVendor;
@@ -205,7 +207,9 @@ export function NasStatusView({
   onSettingsChanged,
   onToast,
 }: Props) {
-  const [viewMode, setViewMode] = useState<"single" | "patrol" | "backup" | "audit">("single");
+  const [viewMode, setViewMode] = useState<
+    "single" | "patrol" | "backup" | "media" | "fnos_extras" | "audit"
+  >("single");
   const [overview, setOverview] = useState<SystemOverview | null>(null);
   const [events, setEvents] = useState<EventRow[]>([]);
   const [eventFilter, setEventFilter] = useState<"notify" | "log" | "">("notify");
@@ -605,8 +609,10 @@ export function NasStatusView({
               {(
                 [
                   ["single", "单机详情"],
-                  ["patrol", "双机联合巡检"],
+                  ["patrol", "双机巡检"],
                   ["backup", "备份审计"],
+                  ["media", "影音/查重"],
+                  ["fnos_extras", "飞牛扩展"],
                   ["audit", "审计日志"],
                 ] as const
               ).map(([k, lbl]) => (
@@ -629,6 +635,10 @@ export function NasStatusView({
               ? "并发巡检极空间与飞牛 fnOS 在线状态、存储水位、SMART 健康与容器存活"
               : viewMode === "backup"
               ? "极空间主目录与飞牛异地备份目录只读差异比对（零写入风险）"
+              : viewMode === "media"
+              ? "影视库缺 NFO/字幕/海报只读审计与重复文件计划扫描（绝不自动删除）"
+              : viewMode === "fnos_extras"
+              ? "飞牛 fnOS 应用中心、相册检索与系统日志（写操作受只读护栏保护）"
               : viewMode === "audit"
               ? "记录所有跨 NAS 写操作与只读安全护栏拦截记录（本地 SQLite 持久化）"
               : `设备：${deviceName}${
@@ -672,6 +682,10 @@ export function NasStatusView({
             onSettingsChanged={onSettingsChanged}
             onToast={onToast}
           />
+        ) : viewMode === "media" ? (
+          <MediaDupAuditPanel onToast={onToast} />
+        ) : viewMode === "fnos_extras" ? (
+          <FnosExtrasPanel onToast={onToast} />
         ) : viewMode === "audit" ? (
           <AuditLogPanel onToast={onToast} />
         ) : (

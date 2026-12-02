@@ -10,8 +10,10 @@ import type {
   CreateStickyInput,
   CreateTaskInput,
   DualNasPatrolReport,
+  DuplicateScanReport,
   FnosAuthStatus,
   FnosOAuthStart,
+  MediaAuditReport,
   NasDoctorReport,
   NasVendor,
   NotificationRecord,
@@ -72,6 +74,12 @@ const AUTH_SKIP_EVENT_CMDS = new Set([
   "nas_dual_patrol",
   "nas_backup_audit",
   "nas_unified_search_files",
+  "nas_media_audit",
+  "nas_duplicate_scan",
+  "fnos_photos_search",
+  "fnos_app_list",
+  "fnos_app_action",
+  "fnos_logger_list",
 ]);
 
 async function invoke<T>(cmd: string, args?: Parameters<typeof tauriInvoke>[1]): Promise<T> {
@@ -104,6 +112,17 @@ export const api = {
     invoke<BackupAuditReport>("nas_backup_audit", { pairs: pairs ?? null }),
   nasUnifiedSearchFiles: (name: string) =>
     invoke<UnifiedSearchResult>("nas_unified_search_files", { name }),
+  nasMediaAudit: (vendor: NasVendor, rootDir: string, maxDepth = 4) =>
+    invoke<MediaAuditReport>("nas_media_audit", { vendor, rootDir, maxDepth }),
+  nasDuplicateScan: (vendor: NasVendor, rootDir: string, maxDepth = 4, minSizeMb = 10) =>
+    invoke<DuplicateScanReport>("nas_duplicate_scan", { vendor, rootDir, maxDepth, minSizeMb }),
+  fnosPhotosSearch: (keyword: string, limit = 30) =>
+    invoke<Record<string, unknown>>("fnos_photos_search", { keyword, limit }),
+  fnosAppList: () => invoke<Record<string, unknown>>("fnos_app_list"),
+  fnosAppAction: (action: "start" | "stop", appName: string) =>
+    invoke<Record<string, unknown>>("fnos_app_action", { action, appName }),
+  fnosLoggerList: (page = 1, pageSize = 50) =>
+    invoke<Record<string, unknown>>("fnos_logger_list", { page, pageSize }),
   listAuditLogs: (limit = 100, vendor?: string | null) =>
     invoke<AuditLogEntry[]>("list_audit_logs", { limit, vendor: vendor || null }),
   clearAuditLogs: () => invoke<number>("clear_audit_logs"),

@@ -260,6 +260,51 @@ export interface UnifiedSearchResult {
   fnos_error?: string | null;
 }
 
+export interface MediaIssueItem {
+  folder: string;
+  video_count: number;
+  sample_video: string;
+  missing_nfo: boolean;
+  missing_subtitle: boolean;
+  missing_poster: boolean;
+}
+
+export interface MediaAuditReport {
+  generated_at_utc: string;
+  vendor: string;
+  root_dir: string;
+  scanned_files: number;
+  video_folders: number;
+  issue_folders: number;
+  missing_nfo_count: number;
+  missing_subtitle_count: number;
+  missing_poster_count: number;
+  truncated: boolean;
+  items: MediaIssueItem[];
+  markdown: string;
+}
+
+export interface DuplicateGroup {
+  name: string;
+  size_bytes: number;
+  count: number;
+  reclaimable_bytes: number;
+  paths: string[];
+}
+
+export interface DuplicateScanReport {
+  generated_at_utc: string;
+  vendor: string;
+  root_dir: string;
+  min_size_mb: number;
+  scanned_files: number;
+  duplicate_groups: number;
+  total_reclaimable_bytes: number;
+  truncated: boolean;
+  groups: DuplicateGroup[];
+  markdown: string;
+}
+
 export interface AuditLogEntry {
   id: number;
   timestamp_utc: string;

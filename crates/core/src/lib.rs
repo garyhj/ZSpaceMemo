@@ -1,6 +1,7 @@
 pub mod backup_audit;
 pub mod codec;
 pub mod error;
+pub mod file_audit;
 pub mod lunar;
 mod lunar_tables;
 pub mod models;
