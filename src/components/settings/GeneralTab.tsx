@@ -242,6 +242,105 @@ export function GeneralTab({
           主窗、悬浮待办与桌面便利贴位置尺寸自动记忆
         </div>
       </div>
+
+      {/* Dual-NAS Patrol & Read-Only Safety Guard */}
+      <div className="md:col-span-2 rounded-xl border border-slate-200 bg-white p-3.5 text-xs space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-semibold text-slate-700">双 NAS 联合巡检与只读安全护栏</span>
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700">
+            <input
+              type="checkbox"
+              checked={settings.patrol_enabled ?? true}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                void saveSettingsPatch((cur) => ({ ...cur, patrol_enabled: checked }));
+              }}
+              className="h-3.5 w-3.5 accent-blue-600"
+            />
+            启用后台定时巡检（仅异常时推送通知）
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <label className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5">
+            <span className="text-slate-600">巡检频率</span>
+            <select
+              value={settings.patrol_interval_hours ?? 24}
+              onChange={(e) => {
+                const hours = Number(e.target.value);
+                void saveSettingsPatch((cur) => ({ ...cur, patrol_interval_hours: hours }));
+              }}
+              className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-xs"
+            >
+              <option value={6}>每 6 小时</option>
+              <option value={12}>每 12 小时</option>
+              <option value={24}>每天（默认）</option>
+              <option value={168}>每周</option>
+            </select>
+          </label>
+
+          <label className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5">
+            <span className="text-slate-600">已用告警线 (%)</span>
+            <input
+              type="number"
+              min={50}
+              max={99}
+              defaultValue={settings.patrol_storage_warn_pct ?? 85}
+              onBlur={(e) => {
+                const pct = Math.max(50, Math.min(99, Number(e.target.value) || 85));
+                if (pct !== (settings.patrol_storage_warn_pct ?? 85)) {
+                  void saveSettingsPatch((cur) => ({ ...cur, patrol_storage_warn_pct: pct }));
+                }
+              }}
+              className="w-16 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-right text-xs"
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5">
+            <span className="text-slate-600">最低剩余 (GB)</span>
+            <input
+              type="number"
+              min={0}
+              max={100000}
+              defaultValue={settings.patrol_min_free_gb ?? 2048}
+              onBlur={(e) => {
+                const gb = Math.max(0, Math.min(100000, Number(e.target.value) || 0));
+                if (gb !== (settings.patrol_min_free_gb ?? 2048)) {
+                  void saveSettingsPatch((cur) => ({ ...cur, patrol_min_free_gb: gb }));
+                }
+              }}
+              className="w-20 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-right text-xs"
+            />
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-5 pt-0.5 text-[11px] text-slate-600">
+          <label className="inline-flex cursor-pointer items-center gap-1.5">
+            <input
+              type="checkbox"
+              checked={Boolean(settings.zspace_read_only)}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                void saveSettingsPatch((cur) => ({ ...cur, zspace_read_only: checked }));
+              }}
+              className="h-3.5 w-3.5 accent-amber-600"
+            />
+            极空间只读保护（拦截容器/下载/文件写操作）
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-1.5">
+            <input
+              type="checkbox"
+              checked={settings.fnos_read_only ?? true}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                void saveSettingsPatch((cur) => ({ ...cur, fnos_read_only: checked }));
+              }}
+              className="h-3.5 w-3.5 accent-amber-600"
+            />
+            飞牛 fnOS 只读保护（新接入默认开启，建议跑稳后再放开）
+          </label>
+        </div>
+      </div>
     </div>
   );
 }

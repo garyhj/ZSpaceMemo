@@ -200,6 +200,73 @@ export interface AppSettings {
   fnos_allow_insecure_http?: boolean;
   fnos_tls_insecure?: boolean;
   fnos_drop_dir?: string | null;
+  zspace_read_only?: boolean;
+  fnos_read_only?: boolean;
+  patrol_enabled?: boolean;
+  patrol_interval_hours?: number;
+  patrol_storage_warn_pct?: number;
+  patrol_min_free_gb?: number;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  timestamp_utc: string;
+  vendor: string;
+  module: string;
+  action: string;
+  target: string;
+  status: "ok" | "blocked" | "error" | string;
+  duration_ms: number;
+  error?: string | null;
+}
+
+export interface PatrolPoolSummary {
+  name: string;
+  total_bytes: number;
+  used_bytes: number;
+  free_bytes: number;
+  used_pct: number;
+  low_space: boolean;
+}
+
+export interface PatrolAlert {
+  level: "error" | "warn" | "info" | string;
+  category: string;
+  message: string;
+}
+
+export interface PatrolNodeReport {
+  vendor: string;
+  label: string;
+  configured: boolean;
+  read_only: boolean;
+  online: boolean;
+  latency_ms: number;
+  device_name: string;
+  os_version: string;
+  cpu_pct?: number | null;
+  mem_pct?: number | null;
+  max_disk_temp_c?: number | null;
+  pools: PatrolPoolSummary[];
+  disks_total: number;
+  disks_unhealthy: number;
+  containers_total: number;
+  containers_running: number;
+  containers_stopped: number;
+  alerts: PatrolAlert[];
+  error?: string | null;
+}
+
+export interface DualNasPatrolReport {
+  generated_at_utc: string;
+  storage_warn_pct: number;
+  min_free_gb: number;
+  all_online: boolean;
+  total_alerts: number;
+  error_alerts: number;
+  warn_alerts: number;
+  nodes: PatrolNodeReport[];
+  markdown: string;
 }
 
 export interface NasDoctorReport {

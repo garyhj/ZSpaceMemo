@@ -2,10 +2,12 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import type { ReleaseUpdateInfo } from "./utils/updater";
 import type {
   AppSettings,
+  AuditLogEntry,
   AuthStatus,
   CalendarTaskItem,
   CreateStickyInput,
   CreateTaskInput,
+  DualNasPatrolReport,
   FnosAuthStatus,
   FnosOAuthStart,
   NasDoctorReport,
@@ -64,6 +66,7 @@ const AUTH_SKIP_EVENT_CMDS = new Set([
   "fnos_auth_exchange_code",
   "fnos_logout",
   "fnos_doctor",
+  "nas_dual_patrol",
 ]);
 
 async function invoke<T>(cmd: string, args?: Parameters<typeof tauriInvoke>[1]): Promise<T> {
@@ -91,6 +94,10 @@ export const api = {
   fnosLogout: () => invoke<void>("fnos_logout"),
   fnosDoctor: () => invoke<NasDoctorReport>("fnos_doctor"),
   setActiveNas: (vendor: NasVendor) => invoke<NasVendor>("set_active_nas", { vendor }),
+  nasDualPatrol: () => invoke<DualNasPatrolReport>("nas_dual_patrol"),
+  listAuditLogs: (limit = 100, vendor?: string | null) =>
+    invoke<AuditLogEntry[]>("list_audit_logs", { limit, vendor: vendor || null }),
+  clearAuditLogs: () => invoke<number>("clear_audit_logs"),
 
   getSettings: () => invoke<AppSettings>("get_settings"),
   saveSettings: (settings: AppSettings) => invoke<void>("save_settings", { settings }),

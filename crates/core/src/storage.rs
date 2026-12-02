@@ -58,6 +58,18 @@ pub struct AppSettings {
     pub fnos_tls_insecure: bool,
     #[serde(default)]
     pub fnos_drop_dir: Option<String>,
+    #[serde(default)]
+    pub zspace_read_only: bool,
+    #[serde(default = "default_true")]
+    pub fnos_read_only: bool,
+    #[serde(default = "default_true")]
+    pub patrol_enabled: bool,
+    #[serde(default = "default_patrol_interval_hours")]
+    pub patrol_interval_hours: u32,
+    #[serde(default = "default_patrol_storage_warn_pct")]
+    pub patrol_storage_warn_pct: u8,
+    #[serde(default = "default_patrol_min_free_gb")]
+    pub patrol_min_free_gb: u32,
 }
 
 fn default_true() -> bool {
@@ -98,6 +110,18 @@ fn default_fnos_port() -> u16 {
 
 fn default_fnos_scheme() -> String {
     "auto".into()
+}
+
+fn default_patrol_interval_hours() -> u32 {
+    24
+}
+
+fn default_patrol_storage_warn_pct() -> u8 {
+    85
+}
+
+fn default_patrol_min_free_gb() -> u32 {
+    2048
 }
 
 impl AppSettings {
@@ -258,6 +282,10 @@ impl AppSettings {
             .map(|s| s.trim().trim_end_matches('/').to_string())
             .filter(|s| !s.is_empty());
 
+        next.patrol_interval_hours = next.patrol_interval_hours.clamp(1, 168);
+        next.patrol_storage_warn_pct = next.patrol_storage_warn_pct.clamp(50, 99);
+        next.patrol_min_free_gb = next.patrol_min_free_gb.min(100_000);
+
         Ok(next)
     }
 }
@@ -294,8 +322,27 @@ impl Default for AppSettings {
             fnos_allow_insecure_http: false,
             fnos_tls_insecure: false,
             fnos_drop_dir: None,
+            zspace_read_only: false,
+            fnos_read_only: true,
+            patrol_enabled: true,
+            patrol_interval_hours: default_patrol_interval_hours(),
+            patrol_storage_warn_pct: default_patrol_storage_warn_pct(),
+            patrol_min_free_gb: default_patrol_min_free_gb(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuditLogEntry {
+    pub id: i64,
+    pub timestamp_utc: String,
+    pub vendor: String,
+    pub module: String,
+    pub action: String,
+    pub target: String,
+    pub status: String, // "ok" | "blocked" | "error"
+    pub duration_ms: i64,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -430,6 +477,19 @@ impl LocalStorage {
                 event_id TEXT PRIMARY KEY,
                 seen_at_unix INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp_utc TEXT NOT NULL,
+                vendor TEXT NOT NULL,
+                module TEXT NOT NULL,
+                action TEXT NOT NULL,
+                target TEXT NOT NULL,
+                status TEXT NOT NULL,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                error TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_audit_logs_id_vendor
+                ON audit_logs(vendor, id DESC);
             "#,
         )?;
         Ok(())
@@ -931,6 +991,96 @@ impl LocalStorage {
     pub fn delete_window_geometry(&self, label: &str) -> AppResult<()> {
         self.delete_kv(&format!("win_geom:{label}"))
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_audit_log(
+        &self,
+        vendor: &str,
+        module: &str,
+        action: &str,
+        target: &str,
+        status: &str,
+        duration_ms: u64,
+        error: Option<&str>,
+    ) -> AppResult<i64> {
+        let conn = self.lock_conn()?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO audit_logs(timestamp_utc, vendor, module, action, target, status, duration_ms, error)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                now,
+                vendor,
+                module,
+                action,
+                target,
+                status,
+                duration_ms as i64,
+                error
+            ],
+        )?;
+        let id = conn.last_insert_rowid();
+        // Keep latest 1000 audit entries so local SQLite never grows unbounded.
+        let _ = conn.execute(
+            "DELETE FROM audit_logs WHERE id NOT IN (SELECT id FROM audit_logs ORDER BY id DESC LIMIT 1000)",
+            [],
+        );
+        Ok(id)
+    }
+
+    pub fn list_audit_logs(
+        &self,
+        limit: u32,
+        vendor: Option<&str>,
+    ) -> AppResult<Vec<AuditLogEntry>> {
+        let conn = self.lock_conn()?;
+        let capped = limit.clamp(1, 500) as i64;
+        let vendor_filter = vendor
+            .map(str::trim)
+            .filter(|s| matches!(*s, "zspace" | "fnos"));
+
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<AuditLogEntry> {
+            Ok(AuditLogEntry {
+                id: r.get(0)?,
+                timestamp_utc: r.get(1)?,
+                vendor: r.get(2)?,
+                module: r.get(3)?,
+                action: r.get(4)?,
+                target: r.get(5)?,
+                status: r.get(6)?,
+                duration_ms: r.get(7)?,
+                error: r.get(8)?,
+            })
+        };
+
+        let mut rows = Vec::new();
+        if let Some(v) = vendor_filter {
+            let mut stmt = conn.prepare(
+                "SELECT id, timestamp_utc, vendor, module, action, target, status, duration_ms, error
+                 FROM audit_logs WHERE vendor = ?1 ORDER BY id DESC LIMIT ?2",
+            )?;
+            let iter = stmt.query_map(params![v, capped], map_row)?;
+            for item in iter {
+                rows.push(item?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT id, timestamp_utc, vendor, module, action, target, status, duration_ms, error
+                 FROM audit_logs ORDER BY id DESC LIMIT ?1",
+            )?;
+            let iter = stmt.query_map(params![capped], map_row)?;
+            for item in iter {
+                rows.push(item?);
+            }
+        }
+        Ok(rows)
+    }
+
+    pub fn clear_audit_logs(&self) -> AppResult<u64> {
+        let conn = self.lock_conn()?;
+        let deleted = conn.execute("DELETE FROM audit_logs", [])?;
+        Ok(deleted as u64)
+    }
 }
 
 #[cfg(test)]
@@ -958,6 +1108,37 @@ mod tests {
     }
 
     #[test]
+    fn audit_logs_insert_filter_and_clear() {
+        let store = LocalStorage::open_in_memory().unwrap();
+        store
+            .insert_audit_log("zspace", "docker", "restart", "emby", "ok", 420, None)
+            .unwrap();
+        store
+            .insert_audit_log(
+                "fnos",
+                "files",
+                "upload",
+                "/vol1/downloads/a.txt",
+                "blocked",
+                1,
+                Some("只读模式已拦截"),
+            )
+            .unwrap();
+
+        let all = store.list_audit_logs(50, None).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].vendor, "fnos");
+        assert_eq!(all[0].status, "blocked");
+
+        let only_zs = store.list_audit_logs(50, Some("zspace")).unwrap();
+        assert_eq!(only_zs.len(), 1);
+        assert_eq!(only_zs[0].target, "emby");
+
+        assert_eq!(store.clear_audit_logs().unwrap(), 2);
+        assert!(store.list_audit_logs(50, None).unwrap().is_empty());
+    }
+
+    #[test]
     fn legacy_settings_migrate_with_connection_defaults_and_validate_lan() {
         let legacy_json = r#"{
             "todo_category_name": "ZSpace Memo",
@@ -975,6 +1156,11 @@ mod tests {
         assert_eq!(parsed.lan_host, None);
         assert!(!parsed.allow_insecure_http);
         assert_eq!(parsed.cli_timeout_secs, 30);
+        assert!(!parsed.zspace_read_only);
+        assert!(parsed.fnos_read_only);
+        assert!(parsed.patrol_enabled);
+        assert_eq!(parsed.patrol_storage_warn_pct, 85);
+        assert_eq!(parsed.patrol_min_free_gb, 2048);
 
         let mut bad_http = parsed.clone();
         bad_http.connection_mode = "LAN".into();

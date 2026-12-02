@@ -307,6 +307,201 @@ impl ToolboxService {
         *self.active_nas.write().unwrap() = vendor;
     }
 
+    fn is_read_only(&self, vendor: NasVendor) -> bool {
+        let cfg = self.storage.load_settings().unwrap_or_default();
+        match vendor {
+            NasVendor::ZSpace => cfg.zspace_read_only,
+            NasVendor::Fnos => cfg.fnos_read_only,
+        }
+    }
+
+    fn guard_write(&self, module: &str, action: &str, target: &str) -> AppResult<NasVendor> {
+        let vendor = self.active_nas();
+        if self.is_read_only(vendor) {
+            let label = if vendor == NasVendor::Fnos {
+                "飞牛 fnOS"
+            } else {
+                "极空间 NAS"
+            };
+            let msg = format!(
+                "{label} 已开启「只读巡检模式」，已拦截写操作（{module}.{action}）。如需放开写权限，请在设置中关闭只读模式。"
+            );
+            let _ = self.storage.insert_audit_log(
+                vendor.as_str(),
+                module,
+                action,
+                target,
+                "blocked",
+                0,
+                Some(&msg),
+            );
+            return Err(AppError::Validation(msg));
+        }
+        Ok(vendor)
+    }
+
+    fn record_audit<T>(
+        &self,
+        vendor: NasVendor,
+        module: &str,
+        action: &str,
+        target: &str,
+        started: std::time::Instant,
+        res: AppResult<T>,
+    ) -> AppResult<T> {
+        let ms = started.elapsed().as_millis() as u64;
+        match &res {
+            Ok(_) => {
+                let _ = self.storage.insert_audit_log(
+                    vendor.as_str(),
+                    module,
+                    action,
+                    target,
+                    "ok",
+                    ms,
+                    None,
+                );
+            }
+            Err(e) => {
+                let err_s = e.to_string();
+                let _ = self.storage.insert_audit_log(
+                    vendor.as_str(),
+                    module,
+                    action,
+                    target,
+                    "error",
+                    ms,
+                    Some(&err_s),
+                );
+            }
+        }
+        res
+    }
+
+    /// Concurrently patrol both ZSpace (`bj-nas`) and fnOS (`zz-nas`) without mutating `active_nas`.
+    pub async fn run_dual_nas_patrol(&self) -> AppResult<crate::patrol::DualNasPatrolReport> {
+        let cfg = self.storage.load_settings().unwrap_or_default();
+        let warn_pct = cfg.patrol_storage_warn_pct;
+        let min_free_gb = cfg.patrol_min_free_gb;
+        let fnos_configured = cfg
+            .fnos_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some();
+
+        let zs_fut = async {
+            let started = std::time::Instant::now();
+            let p_sys = serde_json::to_string(&json!({
+                "fields": ["basic", "cpu", "memory", "fan", "network", "disk"],
+                "include_polling": true
+            }))
+            .unwrap_or_else(|_| "{}".into());
+            let p_disk = serde_json::to_string(&json!({
+                "include": ["mounts", "statics"]
+            }))
+            .unwrap_or_else(|_| "{}".into());
+            let p_docker = r#"{"action":"list"}"#;
+
+            let a_sys = ["system", "info", "--params", p_sys.as_str()];
+            let a_stg = ["storage", "info", "--params", "{}"];
+            let a_disk = ["system", "disk", "--params", p_disk.as_str()];
+            let a_docker = ["docker", "containers", "--params", p_docker];
+
+            let (sys_r, stg_r, disk_r, docker_r) = tokio::join!(
+                self.provider.run_cli(&a_sys, None),
+                self.provider.run_cli(&a_stg, None),
+                self.provider.run_cli(&a_disk, None),
+                self.provider.run_cli(&a_docker, None),
+            );
+            let latency = started.elapsed().as_millis() as u64;
+            let err = if sys_r.is_err() && stg_r.is_err() && disk_r.is_err() {
+                sys_r.as_ref().err().map(|e| e.to_string())
+            } else {
+                None
+            };
+            crate::patrol::build_node_report(
+                "zspace",
+                "极空间",
+                true,
+                cfg.zspace_read_only,
+                latency,
+                sys_r.ok().as_ref(),
+                stg_r.ok().as_ref(),
+                disk_r.ok().as_ref(),
+                docker_r.ok().as_ref(),
+                err,
+                warn_pct,
+                min_free_gb,
+            )
+        };
+
+        let fnos_fut = async {
+            if !fnos_configured {
+                return crate::patrol::build_node_report(
+                    "fnos",
+                    "飞牛 fnOS",
+                    false,
+                    cfg.fnos_read_only,
+                    0,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    warn_pct,
+                    min_free_gb,
+                );
+            }
+            let started = std::time::Instant::now();
+            let (sys_r, cpu_r, mem_r, pools_r, disks_r, docker_r) = tokio::join!(
+                self.fnos.run_cli(&["system", "info"], Some(20)),
+                self.fnos.run_cli(&["monitor", "cpu"], Some(20)),
+                self.fnos.run_cli(&["monitor", "memory"], Some(20)),
+                self.fnos.run_cli(&["storage", "pools"], Some(20)),
+                self.fnos.run_cli(&["storage", "disks"], Some(20)),
+                self.fnos
+                    .run_cli(&["docker", "container", "ls", "--all"], Some(20)),
+            );
+            let latency = started.elapsed().as_millis() as u64;
+            let sys_combined = if sys_r.is_ok() || cpu_r.is_ok() || mem_r.is_ok() {
+                Some(json!({
+                    "basic": sys_r.as_ref().ok(),
+                    "cpu": cpu_r.as_ref().ok(),
+                    "memory": mem_r.as_ref().ok(),
+                }))
+            } else {
+                None
+            };
+            let err = if sys_combined.is_none() && pools_r.is_err() && disks_r.is_err() {
+                sys_r.as_ref().err().map(|e| e.to_string())
+            } else {
+                None
+            };
+            crate::patrol::build_node_report(
+                "fnos",
+                "飞牛 fnOS",
+                true,
+                cfg.fnos_read_only,
+                latency,
+                sys_combined.as_ref(),
+                pools_r.ok().as_ref(),
+                disks_r.ok().as_ref(),
+                docker_r.ok().as_ref(),
+                err,
+                warn_pct,
+                min_free_gb,
+            )
+        };
+
+        let (zs_node, fnos_node) = tokio::join!(zs_fut, fnos_fut);
+        Ok(crate::patrol::finalize_patrol_report(
+            vec![zs_node, fnos_node],
+            warn_pct,
+            min_free_gb,
+        ))
+    }
+
     // --- File Drop & Search ---
 
     pub async fn file_space(&self) -> AppResult<Value> {
@@ -364,21 +559,24 @@ impl ToolboxService {
     }
 
     pub async fn mkdir(&self, parent: &str, name: &str) -> AppResult<Value> {
-        if self.active_nas() == NasVendor::Fnos {
-            let target = format!("{}/{}", parent.trim().trim_end_matches('/'), name.trim());
-            return self
-                .fnos
+        let target = format!("{}/{}", parent.trim().trim_end_matches('/'), name.trim());
+        let vendor = self.guard_write("files", "mkdir", &target)?;
+        let started = std::time::Instant::now();
+        let res = if vendor == NasVendor::Fnos {
+            self.fnos
                 .run_cli(&["file", "mkdir", &target, "--yes"], None)
-                .await;
-        }
-        let params = serde_json::to_string(&json!({
-            "parent": parent,
-            "name": name.trim(),
-            "rename": 1
-        }))?;
-        self.provider
-            .run_cli(&["file", "mkdir", "--params", &params, "--yes"], None)
-            .await
+                .await
+        } else {
+            let params = serde_json::to_string(&json!({
+                "parent": parent,
+                "name": name.trim(),
+                "rename": 1
+            }))?;
+            self.provider
+                .run_cli(&["file", "mkdir", "--params", &params, "--yes"], None)
+                .await
+        };
+        self.record_audit(vendor, "files", "mkdir", &target, started, res)
     }
 
     pub async fn upload_file(
@@ -407,10 +605,17 @@ impl ToolboxService {
                 "仅支持上传单个文件（不支持文件夹）：{local_path}"
             )));
         }
-        if self.active_nas() == NasVendor::Fnos {
+        let target_label = format!(
+            "{base_dir}/{}",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(local_path)
+        );
+        let vendor = self.guard_write("files", "upload", &target_label)?;
+        let started = std::time::Instant::now();
+        let res = if vendor == NasVendor::Fnos {
             let overwrite = if rename_on_conflict { "rename" } else { "skip" };
-            return self
-                .fnos
+            self.fnos
                 .run_cli(
                     &[
                         "file",
@@ -423,30 +628,32 @@ impl ToolboxService {
                     ],
                     Some(300),
                 )
-                .await;
-        }
-        let (parent, file_name) = crate::provider::official_cli::split_local_root_and_name(
-            path,
-            "无法解析本地文件所在目录",
-            "无效的文件名",
-        )?;
-        let dest_path = format!("{base_dir}/{file_name}");
+                .await
+        } else {
+            let (parent, file_name) = crate::provider::official_cli::split_local_root_and_name(
+                path,
+                "无法解析本地文件所在目录",
+                "无效的文件名",
+            )?;
+            let dest_path = format!("{base_dir}/{file_name}");
 
-        let mut obj = json!({
-            "local_path": file_name,
-            "dest_path": dest_path,
-        });
-        if rename_on_conflict {
-            obj["rename"] = json!(1);
-        }
-        let params = serde_json::to_string(&obj)?;
-        self.provider
-            .run_cli_with_timeout(
-                &["file", "upload", "--params", &params, "--yes"],
-                Some(&parent),
-                Some(300),
-            )
-            .await
+            let mut obj = json!({
+                "local_path": file_name,
+                "dest_path": dest_path,
+            });
+            if rename_on_conflict {
+                obj["rename"] = json!(1);
+            }
+            let params = serde_json::to_string(&obj)?;
+            self.provider
+                .run_cli_with_timeout(
+                    &["file", "upload", "--params", &params, "--yes"],
+                    Some(&parent),
+                    Some(300),
+                )
+                .await
+        };
+        self.record_audit(vendor, "files", "upload", &target_label, started, res)
     }
 
     async fn list_all_dir_children(&self, dir: &str) -> AppResult<HashMap<String, String>> {
@@ -892,25 +1099,28 @@ impl ToolboxService {
         if !matches!(action, "start" | "stop" | "restart") {
             return Err(AppError::Validation(format!("不支持的容器操作: {action}")));
         }
-        if self.active_nas() == NasVendor::Fnos {
-            return self
-                .fnos
+        let vendor = self.guard_write("docker", action, container_id)?;
+        let started = std::time::Instant::now();
+        let res = if vendor == NasVendor::Fnos {
+            self.fnos
                 .run_cli(
                     &["docker", "container", action, container_id, "--yes"],
                     None,
                 )
-                .await;
-        }
-        let params = serde_json::to_string(&json!({
-            "action": action,
-            "container_id": container_id
-        }))?;
-        self.provider
-            .run_cli(
-                &["docker", "containers", "--params", &params, "--yes"],
-                None,
-            )
-            .await
+                .await
+        } else {
+            let params = serde_json::to_string(&json!({
+                "action": action,
+                "container_id": container_id
+            }))?;
+            self.provider
+                .run_cli(
+                    &["docker", "containers", "--params", &params, "--yes"],
+                    None,
+                )
+                .await
+        };
+        self.record_audit(vendor, "docker", action, container_id, started, res)
     }
 
     pub async fn docker_logs(&self, container_id: &str) -> AppResult<Value> {
@@ -969,10 +1179,12 @@ impl ToolboxService {
         if name.is_empty() {
             return Err(AppError::Validation("Compose 项目名不能为空".into()));
         }
-        if self.active_nas() == NasVendor::Fnos {
+        let vendor = self.guard_write("compose", action, name)?;
+        let started = std::time::Instant::now();
+        let res = if vendor == NasVendor::Fnos {
             let payload = serde_json::to_string(&json!({ "name": name }))?;
             if action == "restart" {
-                let _ = self
+                match self
                     .fnos
                     .run_cli(
                         &[
@@ -985,57 +1197,71 @@ impl ToolboxService {
                         ],
                         Some(60),
                     )
-                    .await?;
-                return self
-                    .fnos
+                    .await
+                {
+                    Ok(_) => {
+                        self.fnos
+                            .run_cli(
+                                &[
+                                    "docker",
+                                    "request",
+                                    "appcgi.dockermgr.composeStart",
+                                    "--json",
+                                    &payload,
+                                    "--yes",
+                                ],
+                                Some(60),
+                            )
+                            .await
+                    }
+                    Err(e) => Err(e),
+                }
+            } else {
+                let endpoint = if action == "start" {
+                    "appcgi.dockermgr.composeStart"
+                } else {
+                    "appcgi.dockermgr.composeStop"
+                };
+                self.fnos
                     .run_cli(
-                        &[
-                            "docker",
-                            "request",
-                            "appcgi.dockermgr.composeStart",
-                            "--json",
-                            &payload,
-                            "--yes",
-                        ],
+                        &["docker", "request", endpoint, "--json", &payload, "--yes"],
                         Some(60),
                     )
-                    .await;
+                    .await
             }
-            let endpoint = if action == "start" {
-                "appcgi.dockermgr.composeStart"
-            } else {
-                "appcgi.dockermgr.composeStop"
-            };
-            return self
-                .fnos
-                .run_cli(
-                    &["docker", "request", endpoint, "--json", &payload, "--yes"],
-                    Some(60),
-                )
-                .await;
-        }
-        let candidates = [
-            json!({ "action": action, "name": name }),
-            json!({ "action": action, "project_name": name }),
-            json!({ "action": action, "projectName": name }),
-        ];
-        let mut first_err: Option<AppError> = None;
-        for payload in candidates {
-            let params = serde_json::to_string(&payload)?;
-            match self
-                .provider
-                .run_cli(&["docker", "compose", "--params", &params, "--yes"], None)
-                .await
-            {
-                Ok(v) => return Ok(v),
-                Err(e) => {
-                    if first_err.is_none() {
-                        first_err = Some(e);
+        } else {
+            let candidates = [
+                json!({ "action": action, "name": name }),
+                json!({ "action": action, "project_name": name }),
+                json!({ "action": action, "projectName": name }),
+            ];
+            let mut first_err: Option<AppError> = None;
+            let mut ok_val: Option<Value> = None;
+            for payload in candidates {
+                let params = serde_json::to_string(&payload)?;
+                match self
+                    .provider
+                    .run_cli(&["docker", "compose", "--params", &params, "--yes"], None)
+                    .await
+                {
+                    Ok(v) => {
+                        ok_val = Some(v);
+                        break;
+                    }
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
                     }
                 }
             }
-        }
-        Err(first_err.unwrap_or_else(|| AppError::NasUnavailable("Compose 操作失败".into())))
+            match ok_val {
+                Some(v) => Ok(v),
+                None => Err(first_err
+                    .unwrap_or_else(|| AppError::NasUnavailable("Compose 操作失败".into()))),
+            }
+        };
+        self.record_audit(vendor, "compose", action, name, started, res)
     }
 
     pub async fn disk_smart_report(&self, sn: &str) -> AppResult<Value> {
@@ -1152,7 +1378,10 @@ impl ToolboxService {
 
     pub async fn download_add(&self, uri: &str, dir: Option<&str>) -> AppResult<Value> {
         let clean_uri = validate_download_uri(uri)?;
-        if self.active_nas() == NasVendor::Fnos {
+        let target_label: String = clean_uri.chars().take(120).collect();
+        let vendor = self.guard_write("downloader", "add", &target_label)?;
+        let started = std::time::Instant::now();
+        let res = if vendor == NasVendor::Fnos {
             let save_dir = dir
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -1169,44 +1398,58 @@ impl ToolboxService {
                     "飞牛保存目录须为有效的 /vol{n}/... 路径".into(),
                 ));
             }
-            return self
-                .fnos
+            self.fnos
                 .run_cli(
                     &["download", "add-uri", &clean_uri, save_dir, "--yes"],
                     Some(60),
                 )
-                .await;
-        }
-        let mut obj = json!({
-            "action": "add",
-            "uri": clean_uri
-        });
-        if let Some(d) = dir.map(str::trim).filter(|s| !s.is_empty()) {
-            if d.chars().any(|c| c.is_control()) || d.split('/').any(|seg| seg == "..") {
-                return Err(AppError::Validation("无效的目标保存目录路径".into()));
+                .await
+        } else {
+            let mut obj = json!({
+                "action": "add",
+                "uri": clean_uri
+            });
+            if let Some(d) = dir.map(str::trim).filter(|s| !s.is_empty()) {
+                if d.chars().any(|c| c.is_control()) || d.split('/').any(|seg| seg == "..") {
+                    return Err(AppError::Validation("无效的目标保存目录路径".into()));
+                }
+                obj["dir"] = json!(d);
             }
-            obj["dir"] = json!(d);
-        }
-        let params = serde_json::to_string(&obj)?;
-        self.provider
-            .run_cli_with_timeout(
-                &[
-                    "download",
-                    "manage",
-                    "--params",
-                    &params,
-                    "--yes",
-                    "--allow-nas-fetch",
-                ],
-                None,
-                Some(60),
-            )
-            .await
+            let params = serde_json::to_string(&obj)?;
+            self.provider
+                .run_cli_with_timeout(
+                    &[
+                        "download",
+                        "manage",
+                        "--params",
+                        &params,
+                        "--yes",
+                        "--allow-nas-fetch",
+                    ],
+                    None,
+                    Some(60),
+                )
+                .await
+        };
+        self.record_audit(vendor, "downloader", "add", &target_label, started, res)
     }
 
     pub async fn download_manage_action(&self, action: &str, ids: Vec<Value>) -> AppResult<Value> {
         let params = build_download_manage_action_params(action, &ids)?;
-        if self.active_nas() == NasVendor::Fnos {
+        let id_labels: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                id.as_str()
+                    .map(|v| v.to_string())
+                    .or_else(|| id.as_i64().map(|n| n.to_string()))
+                    .or_else(|| id.as_u64().map(|n| n.to_string()))
+                    .unwrap_or_else(|| id.to_string())
+            })
+            .collect();
+        let target_label = id_labels.join(",");
+        let vendor = self.guard_write("downloader", action, &target_label)?;
+        let started = std::time::Instant::now();
+        let res = if vendor == NasVendor::Fnos {
             let mapped = match action {
                 "start" => "resume",
                 "stop" => "pause",
@@ -1221,37 +1464,33 @@ impl ToolboxService {
                 std::ffi::OsString::from("download"),
                 std::ffi::OsString::from(mapped),
             ];
-            for id in &ids {
-                let s = id
-                    .as_str()
-                    .map(|v| v.to_string())
-                    .or_else(|| id.as_i64().map(|n| n.to_string()))
-                    .or_else(|| id.as_u64().map(|n| n.to_string()))
-                    .unwrap_or_else(|| id.to_string());
+            for s in &id_labels {
                 os_args.push(std::ffi::OsString::from(s));
             }
             os_args.push(std::ffi::OsString::from("--yes"));
-            return self.fnos.run_cli_os(&os_args, Some(30)).await;
-        }
-        let params_str = serde_json::to_string(&params)?;
-        match self
-            .provider
-            .run_cli(
-                &["download", "manage", "--params", &params_str, "--yes"],
-                None,
-            )
-            .await
-        {
-            Ok(v) => Ok(v),
-            Err(first_err) => self
+            self.fnos.run_cli_os(&os_args, Some(30)).await
+        } else {
+            let params_str = serde_json::to_string(&params)?;
+            match self
                 .provider
                 .run_cli(
-                    &["download", "control", "--params", &params_str, "--yes"],
+                    &["download", "manage", "--params", &params_str, "--yes"],
                     None,
                 )
                 .await
-                .map_err(|_| first_err),
-        }
+            {
+                Ok(v) => Ok(v),
+                Err(first_err) => self
+                    .provider
+                    .run_cli(
+                        &["download", "control", "--params", &params_str, "--yes"],
+                        None,
+                    )
+                    .await
+                    .map_err(|_| first_err),
+            }
+        };
+        self.record_audit(vendor, "downloader", action, &target_label, started, res)
     }
 }
 

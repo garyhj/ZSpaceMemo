@@ -374,6 +374,21 @@ export function FnosConnectionTab({
             />
             忽略自签 HTTPS 证书校验
           </label>
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-amber-700">
+            <input
+              type="checkbox"
+              checked={settings.fnos_read_only ?? true}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                void saveSettingsPatch(
+                  (cur) => ({ ...cur, fnos_read_only: checked }),
+                  checked ? "已开启飞牛 fnOS 只读巡检保护" : "已放开飞牛 fnOS 写操作权限"
+                );
+              }}
+              className="accent-amber-600"
+            />
+            只读巡检模式（拦截写操作）
+          </label>
         </div>
       </div>
 

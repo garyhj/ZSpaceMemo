@@ -30,6 +30,7 @@ pub fn spawn_background_scheduler(
         let _ = service.storage().prune_old_records(60);
 
         let sync_in_flight = Arc::new(AtomicBool::new(false));
+        let patrol_in_flight = Arc::new(AtomicBool::new(false));
         let mut last_sync_utc: Option<DateTime<Utc>> = None;
         let mut last_offline_reconcile: Option<DateTime<Utc>> = None;
 
@@ -121,6 +122,71 @@ pub fn spawn_background_scheduler(
             }
             if last_offline_reconcile.is_none() {
                 last_offline_reconcile = Some(now);
+            }
+
+            // Scheduled dual-NAS health patrol (notifies only when alerts are present)
+            if cfg.patrol_enabled {
+                let patrol_interval_secs = (cfg.patrol_interval_hours.clamp(1, 168) as i64) * 3600;
+                let last_patrol_ts: i64 = service
+                    .storage()
+                    .get_kv("last_patrol_unix")
+                    .ok()
+                    .flatten()
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .unwrap_or(0);
+                if now.timestamp() - last_patrol_ts >= patrol_interval_secs
+                    && !patrol_in_flight.swap(true, Ordering::SeqCst)
+                {
+                    let _ = service
+                        .storage()
+                        .set_kv("last_patrol_unix", &now.timestamp().to_string());
+                    let flag = patrol_in_flight.clone();
+                    let app_patrol = app.clone();
+                    let tb = toolbox.clone();
+                    let sound = cfg.notification_sound;
+                    tauri::async_runtime::spawn(async move {
+                        struct ResetGuard(Arc<AtomicBool>);
+                        impl Drop for ResetGuard {
+                            fn drop(&mut self) {
+                                self.0.store(false, Ordering::SeqCst);
+                            }
+                        }
+                        let _guard = ResetGuard(flag);
+                        match tb.run_dual_nas_patrol().await {
+                            Ok(report) => {
+                                let _ = app_patrol.emit("nas:patrol-updated", &report);
+                                if report.total_alerts > 0 {
+                                    let first_msg = report
+                                        .nodes
+                                        .iter()
+                                        .flat_map(|n| {
+                                            n.alerts
+                                                .iter()
+                                                .filter(|a| a.level != "info")
+                                                .map(move |a| format!("[{}] {}", n.label, a.message))
+                                        })
+                                        .next()
+                                        .unwrap_or_else(|| "检测到 NAS 巡检异常，请查看详情".into());
+                                    let title = format!(
+                                        "双 NAS 定时巡检告警（{} 项异常）",
+                                        report.total_alerts
+                                    );
+                                    if let Err(e) = crate::send_native_notification(
+                                        &app_patrol,
+                                        &title,
+                                        &first_msg,
+                                        sound,
+                                    ) {
+                                        warn!(error = %e, "dual-NAS patrol notification failed");
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                warn!(error = %e, "scheduled dual-NAS patrol failed");
+                            }
+                        }
+                    });
+                }
             }
 
             match service.process_due_reminders().await {

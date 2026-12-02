@@ -3,6 +3,7 @@ pub mod error;
 pub mod lunar;
 mod lunar_tables;
 pub mod models;
+pub mod patrol;
 pub mod provider;
 pub mod recurrence;
 pub mod reminder;

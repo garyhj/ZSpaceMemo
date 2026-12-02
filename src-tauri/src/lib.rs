@@ -25,6 +25,7 @@ use zspace_memo_core::models::{
     CalendarTaskItem, CreateTaskInput, OccurrenceActionStatus, OccurrenceView, RepeatRule, Task,
     TaskSort, TaskView, UpdateTaskInput,
 };
+use zspace_memo_core::patrol::DualNasPatrolReport;
 use zspace_memo_core::provider::fnos_cli::{
     FnosAuthStatus, FnosCliProvider, FnosConnectionConfig, FnosOAuthStart,
 };
@@ -35,7 +36,7 @@ use zspace_memo_core::provider::{AuthStatus, NotebookProvider};
 use zspace_memo_core::recurrence::{describe_rule_zh, generate_occurrences};
 use zspace_memo_core::service::{SyncSummary, TaskService};
 use zspace_memo_core::sticky::{CreateStickyInput, StickyNote, StickyService, UpdateStickyInput};
-use zspace_memo_core::storage::{AppSettings, LocalStorage, NotificationRecord};
+use zspace_memo_core::storage::{AppSettings, AuditLogEntry, LocalStorage, NotificationRecord};
 use zspace_memo_core::toolbox::{NasVendor, SystemOverview, ToolboxService, UploadBatchSummary};
 
 #[tauri::command]
@@ -97,6 +98,28 @@ fn set_active_nas(state: State<'_, AppState>, vendor: String) -> Result<String, 
     state.service.save_settings(&cfg).map_err(map_err)?;
     state.toolbox.set_active_nas(parsed);
     Ok(parsed.as_str().to_string())
+}
+
+#[tauri::command]
+async fn nas_dual_patrol(state: State<'_, AppState>) -> Result<DualNasPatrolReport, String> {
+    state.toolbox.run_dual_nas_patrol().await.map_err(map_err)
+}
+
+#[tauri::command]
+fn list_audit_logs(
+    state: State<'_, AppState>,
+    limit: Option<u32>,
+    vendor: Option<String>,
+) -> Result<Vec<AuditLogEntry>, String> {
+    state
+        .storage
+        .list_audit_logs(limit.unwrap_or(100), vendor.as_deref())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+fn clear_audit_logs(state: State<'_, AppState>) -> Result<u64, String> {
+    state.storage.clear_audit_logs().map_err(map_err)
 }
 
 #[tauri::command]
@@ -1615,6 +1638,9 @@ pub fn run() {
             fnos_logout,
             fnos_doctor,
             set_active_nas,
+            nas_dual_patrol,
+            list_audit_logs,
+            clear_audit_logs,
             get_settings,
             save_settings,
             initialize_category,

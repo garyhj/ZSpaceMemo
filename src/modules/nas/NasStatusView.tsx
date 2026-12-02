@@ -19,6 +19,8 @@ import { api } from "../../api";
 import { ModalDialog } from "../../components/Modal";
 import { NasSwitcher } from "../../components/NasSwitcher";
 import type { AppSettings, NasVendor, SystemOverview } from "../../types";
+import { AuditLogPanel } from "./AuditLogPanel";
+import { DualPatrolPanel } from "./DualPatrolPanel";
 
 interface Props {
   activeNas: NasVendor;
@@ -202,6 +204,7 @@ export function NasStatusView({
   onSettingsChanged,
   onToast,
 }: Props) {
+  const [viewMode, setViewMode] = useState<"single" | "patrol" | "audit">("single");
   const [overview, setOverview] = useState<SystemOverview | null>(null);
   const [events, setEvents] = useState<EventRow[]>([]);
   const [eventFilter, setEventFilter] = useState<"notify" | "log" | "">("notify");
@@ -595,41 +598,74 @@ export function NasStatusView({
     <div className="flex min-w-0 flex-1 flex-col bg-white">
       <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 px-5 py-3">
         <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-lg font-semibold tracking-tight text-slate-900">NAS 状态与消息</h1>
-            <NasSwitcher activeNas={activeNas} onChange={onSwitchNas} />
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-lg font-semibold tracking-tight text-slate-900">NAS 状态与巡检</h1>
+            <div className="flex rounded-lg bg-slate-100 p-0.5 text-xs">
+              {(
+                [
+                  ["single", "单机详情"],
+                  ["patrol", "双机联合巡检"],
+                  ["audit", "审计日志"],
+                ] as const
+              ).map(([k, lbl]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setViewMode(k)}
+                  className={`rounded-md px-2.5 py-1 ${
+                    viewMode === k ? "bg-white font-medium text-blue-600 shadow-2xs" : "text-slate-500"
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+            {viewMode === "single" && <NasSwitcher activeNas={activeNas} onChange={onSwitchNas} />}
           </div>
           <p className="text-[11px] text-slate-400">
-            设备：{deviceName}
-            {sysVersion !== "-"
-              ? ` · 系统：${sysVersion}`
-              : nasId !== "-"
-              ? ` · NAS ID：${nasId}`
-              : ""}
+            {viewMode === "patrol"
+              ? "并发巡检极空间与飞牛 fnOS 在线状态、存储水位、SMART 健康与容器存活"
+              : viewMode === "audit"
+              ? "记录所有跨 NAS 写操作与只读安全护栏拦截记录（本地 SQLite 持久化）"
+              : `设备：${deviceName}${
+                  sysVersion !== "-"
+                    ? ` · 系统：${sysVersion}`
+                    : nasId !== "-"
+                    ? ` · NAS ID：${nasId}`
+                    : ""
+                }`}
           </p>
         </div>
 
-        <div className="ml-auto flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowRaw((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-500 hover:bg-slate-50"
-          >
-            <Code2 className="h-3.5 w-3.5" />
-            {showRaw ? "隐藏原始 JSON" : "原始数据"}
-          </button>
-          <button
-            type="button"
-            onClick={() => void refreshAll(eventFilter)}
-            className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            刷新状态
-          </button>
-        </div>
+        {viewMode === "single" && (
+          <div className="ml-auto flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowRaw((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-500 hover:bg-slate-50"
+            >
+              <Code2 className="h-3.5 w-3.5" />
+              {showRaw ? "隐藏原始 JSON" : "原始数据"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void refreshAll(eventFilter)}
+              className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+              刷新状态
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="flex-1 overscroll-contain overflow-y-auto bg-slate-50/50 p-5 space-y-5">
+        {viewMode === "patrol" ? (
+          <DualPatrolPanel onToast={onToast} />
+        ) : viewMode === "audit" ? (
+          <AuditLogPanel onToast={onToast} />
+        ) : (
+          <>
         {/* Hardware Cards */}
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <StatCard
@@ -1001,6 +1037,8 @@ export function NasStatusView({
             </div>
           )}
         </div>
+          </>
+        )}
       </div>
 
       {smartDetail && (
