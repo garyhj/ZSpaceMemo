@@ -94,7 +94,7 @@ jobs:
             sidecar: "src-tauri/binaries/zspace-cli-x86_64-pc-windows-msvc.exe"
             fnos_gz_name: "fnos-cli-0.5.1-windows-x64.gz"
             fnos_gz_sha256: "61cecbce2434f1eb6edabefaa0664cae16d375e6fdd005250e40c1f4dce3bb58"
-            fnos_bin_sha256: "53cbcd3b4d36bd2f70833e265ab1575d622d82593d425cc1cad078daf073bbb58"
+            fnos_bin_sha256: "53cbcd3b4d36bd2f70833e265ab1575d622d82593d425cc1cad078daf073bbb5"
             fnos_sidecar: "src-tauri/binaries/fnos-cli-x86_64-pc-windows-msvc.exe"
     runs-on: ${{ matrix.platform }}
     steps:
