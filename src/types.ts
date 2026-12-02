@@ -207,6 +207,39 @@ export interface AppSettings {
   patrol_storage_warn_pct?: number;
   patrol_min_free_gb?: number;
   backup_audit_pairs?: BackupAuditPair[];
+  local_ai_endpoint?: string | null;
+  local_ai_model?: string;
+  local_ai_api_key?: string | null;
+}
+
+export interface AssetInventoryReport {
+  generated_at_utc: string;
+  zspace_containers: number;
+  fnos_containers: number;
+  zspace_composes: number;
+  fnos_composes: number;
+  backup_pairs: number;
+  markdown: string;
+}
+
+export interface AiInboxSuggestion {
+  original_name: string;
+  suggested_name: string;
+  suggested_dir: string;
+  category: string;
+  tags: string[];
+  reason: string;
+}
+
+export interface AiInboxPlan {
+  generated_at_utc: string;
+  vendor: string;
+  inbox_dir: string;
+  source: "local_llm" | "local_rules" | string;
+  model?: string | null;
+  note?: string | null;
+  suggestions: AiInboxSuggestion[];
+  markdown: string;
 }
 
 export interface BackupAuditPair {

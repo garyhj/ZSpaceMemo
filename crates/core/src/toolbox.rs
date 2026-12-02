@@ -777,6 +777,82 @@ impl ToolboxService {
             .await
     }
 
+    // --- P3: Asset Inventory & Local AI Inbox ---
+
+    pub async fn generate_asset_inventory(
+        &self,
+    ) -> AppResult<crate::asset_inventory::AssetInventoryReport> {
+        let cfg = self.storage.load_settings().unwrap_or_default();
+        let fnos_configured = cfg
+            .fnos_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some();
+
+        let p_list = serde_json::to_string(&json!({ "action": "list" }))?;
+        let a_zs_c = ["docker", "containers", "--params", p_list.as_str()];
+        let a_zs_p = ["docker", "compose", "--params", p_list.as_str()];
+
+        let fn_c_fut = async {
+            if !fnos_configured {
+                return Err(AppError::Validation("飞牛 fnOS 尚未配置".into()));
+            }
+            self.fnos
+                .run_cli(&["docker", "container", "ls", "--all"], Some(20))
+                .await
+        };
+        let fn_p_fut = async {
+            if !fnos_configured {
+                return Err(AppError::Validation("飞牛 fnOS 尚未配置".into()));
+            }
+            self.fnos
+                .run_cli(&["docker", "compose", "ls"], Some(20))
+                .await
+        };
+
+        let (patrol_res, zs_c_res, zs_p_res, fn_c_res, fn_p_res) = tokio::join!(
+            self.run_dual_nas_patrol(),
+            self.provider.run_cli(&a_zs_c, None),
+            self.provider.run_cli(&a_zs_p, None),
+            fn_c_fut,
+            fn_p_fut,
+        );
+
+        let patrol = patrol_res?;
+        Ok(crate::asset_inventory::build_asset_inventory(
+            &patrol,
+            zs_c_res.ok().as_ref(),
+            fn_c_res.ok().as_ref(),
+            zs_p_res.ok().as_ref(),
+            fn_p_res.ok().as_ref(),
+            &cfg.backup_audit_pairs,
+        ))
+    }
+
+    pub async fn list_inbox_files(
+        &self,
+        vendor: &str,
+        inbox_dir: &str,
+    ) -> AppResult<Vec<crate::asset_inventory::InboxFileMeta>> {
+        let v = NasVendor::parse(vendor);
+        let clean_dir = inbox_dir.trim().trim_end_matches('/');
+        if clean_dir.is_empty() {
+            return Err(AppError::Validation("收件箱目录不能为空".into()));
+        }
+        let (entries, _) = self.scan_remote_tree(v, clean_dir, 1).await?;
+        Ok(entries
+            .into_iter()
+            .filter(|e| !e.is_dir)
+            .take(60)
+            .map(|e| crate::asset_inventory::InboxFileMeta {
+                path: format!("{clean_dir}/{}", e.rel_path),
+                name: e.rel_path,
+                size: e.size,
+            })
+            .collect())
+    }
+
     // --- File Drop & Search ---
 
     pub async fn file_space(&self) -> AppResult<Value> {

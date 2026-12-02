@@ -86,6 +86,16 @@ pub struct AppSettings {
     pub patrol_min_free_gb: u32,
     #[serde(default)]
     pub backup_audit_pairs: Vec<BackupAuditPair>,
+    #[serde(default)]
+    pub local_ai_endpoint: Option<String>,
+    #[serde(default = "default_local_ai_model")]
+    pub local_ai_model: String,
+    #[serde(default)]
+    pub local_ai_api_key: Option<String>,
+}
+
+fn default_local_ai_model() -> String {
+    "qwen2.5:7b".into()
 }
 
 fn default_true() -> bool {
@@ -321,6 +331,27 @@ impl AppSettings {
             .take(30)
             .collect();
 
+        next.local_ai_endpoint = match next
+            .local_ai_endpoint
+            .take()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            Some(ep) => Some(crate::asset_inventory::validate_local_ai_endpoint(&ep)?),
+            None => None,
+        };
+        let model = next.local_ai_model.trim().to_string();
+        next.local_ai_model = if model.is_empty() {
+            default_local_ai_model()
+        } else {
+            model
+        };
+        next.local_ai_api_key = next
+            .local_ai_api_key
+            .take()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
         Ok(next)
     }
 }
@@ -364,6 +395,9 @@ impl Default for AppSettings {
             patrol_storage_warn_pct: default_patrol_storage_warn_pct(),
             patrol_min_free_gb: default_patrol_min_free_gb(),
             backup_audit_pairs: Vec::new(),
+            local_ai_endpoint: None,
+            local_ai_model: default_local_ai_model(),
+            local_ai_api_key: None,
         }
     }
 }

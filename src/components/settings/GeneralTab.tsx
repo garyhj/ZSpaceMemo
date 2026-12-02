@@ -341,6 +341,78 @@ export function GeneralTab({
           </label>
         </div>
       </div>
+
+      {/* LAN-only Local AI (RTX 3060 / Ollama / vLLM) */}
+      <div className="md:col-span-2 rounded-xl border border-slate-200 bg-white p-3.5 text-xs space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-semibold text-slate-700">内网本地 AI（RTX 3060 / Ollama）</span>
+          <span className="text-[11px] text-emerald-700">
+            仅允许局域网 / Tailscale / localhost，文件名与数据绝不出内网
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <label className="flex flex-col gap-1 rounded-lg bg-slate-50 px-2.5 py-1.5">
+            <span className="text-[11px] text-slate-500">OpenAI 兼容接口地址</span>
+            <input
+              type="text"
+              key={`ai-ep-${settings.local_ai_endpoint ?? ""}`}
+              defaultValue={settings.local_ai_endpoint ?? ""}
+              placeholder="http://192.168.1.50:11434/v1"
+              onBlur={(e) => {
+                const val = e.target.value.trim() || null;
+                if (val !== (settings.local_ai_endpoint ?? null)) {
+                  void saveSettingsPatch(
+                    (cur) => ({ ...cur, local_ai_endpoint: val }),
+                    "内网 AI 接口已保存"
+                  );
+                }
+              }}
+              className="rounded border border-slate-200 bg-white px-2 py-1 text-xs"
+            />
+          </label>
+
+          <label className="flex flex-col gap-1 rounded-lg bg-slate-50 px-2.5 py-1.5">
+            <span className="text-[11px] text-slate-500">模型名称</span>
+            <input
+              type="text"
+              key={`ai-model-${settings.local_ai_model ?? "qwen2.5:7b"}`}
+              defaultValue={settings.local_ai_model ?? "qwen2.5:7b"}
+              placeholder="qwen2.5:7b"
+              onBlur={(e) => {
+                const val = e.target.value.trim() || "qwen2.5:7b";
+                if (val !== (settings.local_ai_model ?? "qwen2.5:7b")) {
+                  void saveSettingsPatch(
+                    (cur) => ({ ...cur, local_ai_model: val }),
+                    "模型名称已保存"
+                  );
+                }
+              }}
+              className="rounded border border-slate-200 bg-white px-2 py-1 text-xs"
+            />
+          </label>
+
+          <label className="flex flex-col gap-1 rounded-lg bg-slate-50 px-2.5 py-1.5">
+            <span className="text-[11px] text-slate-500">API Key（可选，Ollama 可留空）</span>
+            <input
+              type="password"
+              key={`ai-key-${settings.local_ai_api_key ? "set" : "empty"}`}
+              defaultValue={settings.local_ai_api_key ?? ""}
+              placeholder="留空则不发送 Authorization"
+              onBlur={(e) => {
+                const val = e.target.value.trim() || null;
+                if (val !== (settings.local_ai_api_key ?? null)) {
+                  void saveSettingsPatch(
+                    (cur) => ({ ...cur, local_ai_api_key: val }),
+                    "API Key 已保存"
+                  );
+                }
+              }}
+              className="rounded border border-slate-200 bg-white px-2 py-1 text-xs"
+            />
+          </label>
+        </div>
+      </div>
     </div>
   );
 }

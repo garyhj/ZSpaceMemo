@@ -1,3 +1,4 @@
+pub mod asset_inventory;
 pub mod backup_audit;
 pub mod codec;
 pub mod error;

@@ -19,6 +19,7 @@ import { api } from "../../api";
 import { ModalDialog } from "../../components/Modal";
 import { NasSwitcher } from "../../components/NasSwitcher";
 import type { AppSettings, NasVendor, SystemOverview } from "../../types";
+import { AssetsAiPanel } from "./AssetsAiPanel";
 import { AuditLogPanel } from "./AuditLogPanel";
 import { BackupAuditPanel } from "./BackupAuditPanel";
 import { DualPatrolPanel } from "./DualPatrolPanel";
@@ -208,7 +209,7 @@ export function NasStatusView({
   onToast,
 }: Props) {
   const [viewMode, setViewMode] = useState<
-    "single" | "patrol" | "backup" | "media" | "fnos_extras" | "audit"
+    "single" | "patrol" | "backup" | "media" | "fnos_extras" | "assets_ai" | "audit"
   >("single");
   const [overview, setOverview] = useState<SystemOverview | null>(null);
   const [events, setEvents] = useState<EventRow[]>([]);
@@ -613,6 +614,7 @@ export function NasStatusView({
                   ["backup", "备份审计"],
                   ["media", "影音/查重"],
                   ["fnos_extras", "飞牛扩展"],
+                  ["assets_ai", "资产/AI"],
                   ["audit", "审计日志"],
                 ] as const
               ).map(([k, lbl]) => (
@@ -639,6 +641,8 @@ export function NasStatusView({
               ? "影视库缺 NFO/字幕/海报只读审计与重复文件计划扫描（绝不自动删除）"
               : viewMode === "fnos_extras"
               ? "飞牛 fnOS 应用中心、相册检索与系统日志（写操作受只读护栏保护）"
+              : viewMode === "assets_ai"
+              ? "家庭数字资产盘点、应急恢复手册一键存便签，以及内网本地模型收件箱归档建议"
               : viewMode === "audit"
               ? "记录所有跨 NAS 写操作与只读安全护栏拦截记录（本地 SQLite 持久化）"
               : `设备：${deviceName}${
@@ -686,6 +690,8 @@ export function NasStatusView({
           <MediaDupAuditPanel onToast={onToast} />
         ) : viewMode === "fnos_extras" ? (
           <FnosExtrasPanel onToast={onToast} />
+        ) : viewMode === "assets_ai" ? (
+          <AssetsAiPanel settings={settings} onToast={onToast} />
         ) : viewMode === "audit" ? (
           <AuditLogPanel onToast={onToast} />
         ) : (

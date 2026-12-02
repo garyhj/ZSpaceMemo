@@ -21,6 +21,10 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
 use window_dock::*;
+use zspace_memo_core::asset_inventory::{
+    build_inbox_ai_prompt, finalize_ai_inbox_plan, parse_ai_suggestions_json,
+    rule_based_inbox_suggestions, validate_local_ai_endpoint, AiInboxPlan, AssetInventoryReport,
+};
 use zspace_memo_core::backup_audit::BackupAuditReport;
 use zspace_memo_core::file_audit::{DuplicateScanReport, MediaAuditReport};
 use zspace_memo_core::models::{
@@ -201,6 +205,158 @@ async fn fnos_logger_list(
         .fnos_logger_list(page.unwrap_or(1), page_size.unwrap_or(50))
         .await
         .map_err(map_err)
+}
+
+#[tauri::command]
+async fn nas_asset_inventory(state: State<'_, AppState>) -> Result<AssetInventoryReport, String> {
+    state
+        .toolbox
+        .generate_asset_inventory()
+        .await
+        .map_err(map_err)
+}
+
+async fn call_local_ai_inbox(
+    endpoint: &str,
+    model: &str,
+    api_key: Option<&str>,
+    prompt: &str,
+) -> Result<Vec<zspace_memo_core::asset_inventory::AiInboxSuggestion>, String> {
+    let url = format!("{}/chat/completions", endpoint.trim_end_matches('/'));
+    let payload = serde_json::to_string(&serde_json::json!({
+        "model": model,
+        "messages": [
+            { "role": "user", "content": prompt }
+        ],
+        "temperature": 0.2
+    }))
+    .map_err(|e| e.to_string())?;
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(45))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut req = client
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .body(payload);
+    if let Some(key) = api_key {
+        req = req.header("Authorization", format!("Bearer {key}"));
+    }
+
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        let preview: String = text.chars().take(160).collect();
+        return Err(format!("HTTP {status}: {preview}"));
+    }
+    let body: Value = serde_json::from_str(&text).map_err(|e| format!("响应非 JSON: {e}"))?;
+    let content = body
+        .pointer("/choices/0/message/content")
+        .or_else(|| body.pointer("/message/content"))
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "本地模型响应缺少 message.content".to_string())?;
+    parse_ai_suggestions_json(content).ok_or_else(|| "本地模型返回内容无法解析为归档 JSON 数组".to_string())
+}
+
+#[tauri::command]
+async fn nas_ai_inbox_suggest(
+    state: State<'_, AppState>,
+    vendor: String,
+    inbox_dir: String,
+) -> Result<AiInboxPlan, String> {
+    let norm_vendor = NasVendor::parse(&vendor).as_str().to_string();
+    let clean_dir = inbox_dir.trim().trim_end_matches('/').to_string();
+    let files = state
+        .toolbox
+        .list_inbox_files(&norm_vendor, &clean_dir)
+        .await
+        .map_err(map_err)?;
+    if files.is_empty() {
+        return Ok(finalize_ai_inbox_plan(
+            &norm_vendor,
+            &clean_dir,
+            "local_rules",
+            None,
+            Some("收件箱目录中暂无待归档文件。".into()),
+            Vec::new(),
+        ));
+    }
+
+    let settings = state.storage.load_settings().unwrap_or_default();
+    if let Some(raw_ep) = settings.local_ai_endpoint.as_deref() {
+        match validate_local_ai_endpoint(raw_ep) {
+            Ok(ep) => {
+                let model = settings.local_ai_model.clone();
+                let prompt = build_inbox_ai_prompt(&norm_vendor, &clean_dir, &files);
+                match call_local_ai_inbox(
+                    &ep,
+                    &model,
+                    settings.local_ai_api_key.as_deref(),
+                    &prompt,
+                )
+                .await
+                {
+                    Ok(suggestions) if !suggestions.is_empty() => {
+                        return Ok(finalize_ai_inbox_plan(
+                            &norm_vendor,
+                            &clean_dir,
+                            "local_llm",
+                            Some(model),
+                            Some(format!("已通过内网本地模型（{ep}）生成归档建议，数据未出局域网。")),
+                            suggestions,
+                        ));
+                    }
+                    Ok(_) => {
+                        let fallback =
+                            rule_based_inbox_suggestions(&norm_vendor, &clean_dir, &files);
+                        return Ok(finalize_ai_inbox_plan(
+                            &norm_vendor,
+                            &clean_dir,
+                            "local_rules",
+                            Some(model),
+                            Some("本地模型未返回有效条目，已回退本地规则引擎。".into()),
+                            fallback,
+                        ));
+                    }
+                    Err(err) => {
+                        let fallback =
+                            rule_based_inbox_suggestions(&norm_vendor, &clean_dir, &files);
+                        return Ok(finalize_ai_inbox_plan(
+                            &norm_vendor,
+                            &clean_dir,
+                            "local_rules",
+                            Some(model),
+                            Some(format!("内网本地模型调用失败（{err}），已自动回退本地规则引擎。")),
+                            fallback,
+                        ));
+                    }
+                }
+            }
+            Err(err) => {
+                let fallback = rule_based_inbox_suggestions(&norm_vendor, &clean_dir, &files);
+                return Ok(finalize_ai_inbox_plan(
+                    &norm_vendor,
+                    &clean_dir,
+                    "local_rules",
+                    None,
+                    Some(format!("本地 AI 地址未通过内网安全校验（{err}），已回退本地规则引擎。")),
+                    fallback,
+                ));
+            }
+        }
+    }
+
+    let fallback = rule_based_inbox_suggestions(&norm_vendor, &clean_dir, &files);
+    Ok(finalize_ai_inbox_plan(
+        &norm_vendor,
+        &clean_dir,
+        "local_rules",
+        None,
+        Some("尚未在设置页配置内网本地 AI 接口（如 Ollama / vLLM），当前使用本地规则引擎生成建议。".into()),
+        fallback,
+    ))
 }
 
 #[tauri::command]
@@ -1745,6 +1901,8 @@ pub fn run() {
             fnos_app_list,
             fnos_app_action,
             fnos_logger_list,
+            nas_asset_inventory,
+            nas_ai_inbox_suggest,
             list_audit_logs,
             clear_audit_logs,
             get_settings,

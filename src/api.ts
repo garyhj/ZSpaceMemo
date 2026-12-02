@@ -1,7 +1,9 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import type { ReleaseUpdateInfo } from "./utils/updater";
 import type {
+  AiInboxPlan,
   AppSettings,
+  AssetInventoryReport,
   AuditLogEntry,
   AuthStatus,
   BackupAuditPair,
@@ -80,6 +82,8 @@ const AUTH_SKIP_EVENT_CMDS = new Set([
   "fnos_app_list",
   "fnos_app_action",
   "fnos_logger_list",
+  "nas_asset_inventory",
+  "nas_ai_inbox_suggest",
 ]);
 
 async function invoke<T>(cmd: string, args?: Parameters<typeof tauriInvoke>[1]): Promise<T> {
@@ -123,6 +127,9 @@ export const api = {
     invoke<Record<string, unknown>>("fnos_app_action", { action, appName }),
   fnosLoggerList: (page = 1, pageSize = 50) =>
     invoke<Record<string, unknown>>("fnos_logger_list", { page, pageSize }),
+  nasAssetInventory: () => invoke<AssetInventoryReport>("nas_asset_inventory"),
+  nasAiInboxSuggest: (vendor: NasVendor, inboxDir: string) =>
+    invoke<AiInboxPlan>("nas_ai_inbox_suggest", { vendor, inboxDir }),
   listAuditLogs: (limit = 100, vendor?: string | null) =>
     invoke<AuditLogEntry[]>("list_audit_logs", { limit, vendor: vendor || null }),
   clearAuditLogs: () => invoke<number>("clear_audit_logs"),
